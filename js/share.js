@@ -8,9 +8,22 @@ const enc = new TextEncoder();
 
 export function newCode() {
   const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // sem 0/O/1/I para não confundir
-  const r = crypto.getRandomValues(new Uint8Array(8));
+  // 12 caracteres (códigos antigos de 8 continuam entrando).
+  const r = crypto.getRandomValues(new Uint8Array(12));
   const s = [...r].map((n) => abc[n % abc.length]).join('');
-  return `KRAV-${s.slice(0, 4)}-${s.slice(4)}`;
+  return `KRAV-${s.slice(0, 4)}-${s.slice(4, 8)}-${s.slice(8)}`;
+}
+
+// Posição recebida: confere formato, relógio e idade. Velha (>2 min) entra
+// marcada como velha; futura demais ou quebrada é descartada sem envenenar
+// as próximas (relógio adiantado do amigo não trava o mapa).
+export function validaPosicao(p, agora = Date.now()) {
+  if (!p || typeof p !== 'object' || !p.id) return null;
+  const lat = +p.lat, lon = +p.lon, t = +p.t;
+  if (!isFinite(lat) || !isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  if (!isFinite(t) || t > agora + 120000) return null; // mais de 2 min no futuro: relógio errado
+  return { ...p, lat, lon, t, name: String(p.name || 'Amigo').slice(0, 40),
+    kmh: isFinite(+p.kmh) ? +p.kmh : 0, stale: agora - t > 120000 };
 }
 export const cleanCode = (c) => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^KRAV/, '');
 
@@ -48,6 +61,15 @@ export class Share {
     const { topic, key } = await derive(this.code);
     this.topic = topic; this.key = key;
     this.listen();
+    // Amigo que fechou o app some do mapa depois de 5 min sem sinal.
+    clearInterval(this.expiry);
+    this.expiry = setInterval(() => {
+      const agora = Date.now();
+      for (const [id, p] of this.friends) {
+        if (agora - p.t > 300000) { this.friends.delete(id); this.onFriend({ id, name: p.name, gone: true }); }
+        else if (!p.stale && agora - p.t > 120000) { p.stale = true; this.onFriend(p); }
+      }
+    }, 30000);
   }
 
   listen() {
@@ -60,7 +82,7 @@ export class Share {
       try {
         const m = JSON.parse(ev.data);
         if (m.event && m.event !== 'message') return;
-        const p = await open(this.key, m.message);
+        const p = validaPosicao(await open(this.key, m.message));
         if (!p || p.id === this.me.id) return;
         const prev = this.friends.get(p.id);
         if (prev && prev.t > p.t) return; // mensagem velha
@@ -87,5 +109,5 @@ export class Share {
     } catch { /* sem internet: manda na próxima */ }
   }
 
-  stop() { this.es?.close(); this.es = null; }
+  stop() { this.es?.close(); this.es = null; clearInterval(this.expiry); }
 }

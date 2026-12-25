@@ -192,7 +192,17 @@ export async function searchPlaces(text, near = null) {
 //   todas as lojas ao seu redor;
 // - o resto: o que bate com o nome, o mais perto primeiro; ruas com o nome
 //   ficam abaixo de lugares; os muito longe (>80 km) vão pro fim.
-const sugCache = new Map();
+const sugCache = new Map(); // chave -> { lista, ate } (vale 5 min)
+function cacheGet(key) {
+  const c = sugCache.get(key);
+  if (!c) return null;
+  if (Date.now() > c.ate) { sugCache.delete(key); return null; }
+  return c.lista;
+}
+function cacheSet(key, lista) {
+  sugCache.set(key, { lista, ate: Date.now() + 300000 });
+  if (sugCache.size > 100) sugCache.delete(sugCache.keys().next().value);
+}
 const SETTLE_OR_LANDMARK = new Set(['city', 'landmark']);
 
 function rankList(all, words, near, brand) {
@@ -235,7 +245,8 @@ export async function suggestPlaces(text, near = null, onUpdate = () => {}) {
   const q = norm(text);
   if (q.length < 2) return [];
   const key = `${q}|${near ? `${near.lat.toFixed(2)},${near.lon.toFixed(2)}` : ''}`;
-  if (sugCache.has(key)) { onUpdate(sugCache.get(key)); return sugCache.get(key); }
+  const emCache = cacheGet(key);
+  if (emCache) { onUpdate(emCache); return emCache; }
   const brand = findBrand(text);
   const qtext = brand ? [brand.name, brand.rest].filter(Boolean).join(' ') : text;
   const words = norm(qtext).split(/\s+/).filter(Boolean);
@@ -259,7 +270,9 @@ export async function suggestPlaces(text, near = null, onUpdate = () => {}) {
       photon(qtext, near, { global: true, limit: 6, ms: 6000 }).then((l) => push(famous(l))),
     ]);
     if (best.length && best.some((r) => r.rank > 0)) {
-      sugCache.set(key, best);
+      // Resultado parcial (alguma fonte caiu) não fica guardado: a próxima
+      // busca tenta completar em vez de repetir o incompleto.
+      if (tt.every((r) => r.status === 'fulfilled')) cacheSet(key, best);
       return best;
     }
     if (tt.every((r) => r.status === 'rejected')) console.warn('TomTom falhou, usando OpenStreetMap', tt[0].reason);
@@ -286,7 +299,6 @@ export async function suggestPlaces(text, near = null, onUpdate = () => {}) {
   if (!brand && near && words.length <= 2 && KINDS.some((k) => k.rx.test(words[0]))) tasks.push(poiSearch(text, near, { ms: 12000 }).then(push));
   const res = await Promise.allSettled(tasks);
   if (!got.length && res.every((r) => r.status === 'rejected')) throw res[0].reason;
-  sugCache.set(key, best);
-  if (sugCache.size > 100) sugCache.delete(sugCache.keys().next().value);
+  if (res.every((r) => r.status === 'fulfilled')) cacheSet(key, best);
   return best;
 }

@@ -13,7 +13,7 @@ export const currentVoice = () => ptVoice?.name || '';
 // (melhor qualidade) primeiro. O iPhone usa "pt-BR", outros "pt_BR".
 export const isBR = (v) => /^pt[-_]br$/i.test(v.lang || '');
 export function voices() {
-  if (!('speechSynthesis' in window)) return [];
+  if (!(typeof window !== 'undefined' && 'speechSynthesis' in window)) return [];
   // Brasil primeiro; depois as de melhor qualidade; a Luciana (padrão do iPhone) na frente.
   const score = (v) => (isBR(v) ? 0 : 4) + (/enhanced|aprimorad|premium|neural|natural/i.test(v.name) ? 0 : 2) + (/luciana/i.test(v.name) ? 0 : 1);
   return speechSynthesis.getVoices()
@@ -22,13 +22,13 @@ export function voices() {
 }
 
 function pickVoice() {
-  if (!('speechSynthesis' in window)) return;
+  if (!(typeof window !== 'undefined' && 'speechSynthesis' in window)) return;
   const list = voices();
   const chosen = settings.voiceName && list.find((v) => v.name === settings.voiceName);
   // Voz de Portugal só se você escolher; no automático, sempre a do Brasil.
   ptVoice = chosen || list.find(isBR) || null;
 }
-if ('speechSynthesis' in window) {
+if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
   pickVoice();
   speechSynthesis.addEventListener?.('voiceschanged', pickVoice);
   // O Safari do iPhone às vezes demora para listar as vozes (e nem avisa).
@@ -45,7 +45,7 @@ if (typeof document !== 'undefined') {
     if (document.visibilityState !== 'visible') return;
     needUnlock = true;
     try {
-      if ('speechSynthesis' in window) {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         speechSynthesis.cancel();
         if (speechSynthesis.paused) speechSynthesis.resume();
       }
@@ -61,7 +61,7 @@ export function unlock() {
     if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     if (audioCtx.state === 'suspended') audioCtx.resume();
   } catch { /* sem áudio */ }
-  if ('speechSynthesis' in window) {
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     const u = new SpeechSynthesisUtterance(' ');
     u.volume = 0;
     speechSynthesis.speak(u);
@@ -70,7 +70,7 @@ export function unlock() {
 
 // force: fala mesmo com a voz desligada (radar e limite no modo insistente).
 export function speak(text, { urgent = false, force = false, tries = 0 } = {}) {
-  if ((!settings.voice && !force) || !('speechSynthesis' in window)) return;
+  if ((!settings.voice && !force) || !(typeof window !== 'undefined' && 'speechSynthesis' in window)) return;
   // Vozes ainda não carregaram (iPhone)? Espera um pouco para não sair com
   // sotaque de Portugal. Alerta urgente (radar) fala na hora mesmo assim.
   if (!ptVoice) pickVoice();
@@ -123,7 +123,9 @@ export function speak(text, { urgent = false, force = false, tries = 0 } = {}) {
 }
 
 export function beep({ times = 2, freq = 880, dur = 0.16, gap = 0.1, force = false } = {}) {
-  if ((!settings.beep && !force) || !audioCtx) return;
+  if (!settings.beep && !force) return;
+  // Sem áudio destravado, pelo menos vibra: radar nunca fica mudo de tudo.
+  if (!audioCtx) { if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(Array(times).fill([200, 100]).flat()); return; }
   // O iPhone "suspende" o áudio depois de interrupções: acorda antes de bipar.
   if (audioCtx.state !== 'running') audioCtx.resume?.().catch(() => {});
   const t0 = audioCtx.currentTime;
@@ -140,5 +142,5 @@ export function beep({ times = 2, freq = 880, dur = 0.16, gap = 0.1, force = fal
     o.start(s);
     o.stop(s + dur + 0.02);
   }
-  if (navigator.vibrate) navigator.vibrate(Array(times).fill([200, 100]).flat());
+  if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(Array(times).fill([200, 100]).flat());
 }

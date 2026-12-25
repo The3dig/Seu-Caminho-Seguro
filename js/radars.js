@@ -245,7 +245,13 @@ export function parseImport(text, filename = '') {
     const data = JSON.parse(t);
     const arr = Array.isArray(data) ? data : data.radars || [];
     for (const r of arr) {
-      const item = { ...r, lat: +r.lat, lon: +r.lon };
+      if (!r || typeof r !== 'object') continue; // item quebrado não derruba a importação
+      const num = (v) => (v == null || v === '' || !isFinite(+v) ? null : +v);
+      const item = { ...r, lat: +r.lat, lon: +r.lon,
+        limit: num(r.limit), heading: num(r.heading),
+        confirmations: num(r.confirmations) ?? 0, denials: num(r.denials) ?? 0,
+        ...(HAZARDS[r.kind] ? { kind: r.kind } : { kind: undefined }) };
+      if (!HAZARDS[r.kind]) delete item.kind;
       if (okBR(item)) out.push(item); // mesma conferência do CSV
     }
     return out;
@@ -282,6 +288,8 @@ export function parseImport(text, filename = '') {
   // CSV/TXT: descobre o separador, o cabeçalho (se tiver) e a ordem lat/lon.
   const lines = t.split(/\r?\n/).filter((l) => l.trim() && !/^\s*(#|\/\/|;)/.test(l));
   const sep = [';', '\t', ','].find((c) => (lines[0] || '').includes(c) && (lines[1] || lines[0]).includes(c)) || ',';
+  // CSV brasileiro usa ; de separador e vírgula decimal: "-23,62;-45,40".
+  const num = (v) => parseFloat(sep === ';' ? String(v ?? '').replace(',', '.') : v);
   let col = null; // índices vindos do cabeçalho
   for (const line of lines) {
     const parts = splitCSV(line, sep);
@@ -295,10 +303,10 @@ export function parseImport(text, filename = '') {
     }
     let lat, lon, limit = null, heading = null, kind = null, note = null, extra = {};
     if (col && col.x >= 0 && col.y >= 0) {
-      lon = parseFloat(parts[col.x]); lat = parseFloat(parts[col.y]);
+      lon = num(parts[col.x]); lat = num(parts[col.y]);
       if (col.speed >= 0) limit = parseInt(parts[col.speed], 10) || null;
       const dt = col.dirtype >= 0 ? parseInt(parts[col.dirtype], 10) : 1;
-      const dir = col.dir >= 0 ? parseFloat(parts[col.dir]) : NaN;
+      const dir = col.dir >= 0 ? num(parts[col.dir]) : NaN;
       if (dt === 1 && dir >= 0 && dir <= 360) heading = dir; // só quando vale para um sentido
       if (col.kind >= 0 && HAZARDS[parts[col.kind]]) kind = parts[col.kind];
       note = col.note >= 0 ? (parts[col.note] || '') : '';
@@ -307,7 +315,7 @@ export function parseImport(text, filename = '') {
       if (col.denials >= 0) extra.denials = parseInt(parts[col.denials], 10) || 0;
       if (col.source >= 0 && parts[col.source]) extra.source = parts[col.source];
     } else {
-      const a = parseFloat(parts[0]), b = parseFloat(parts[1]);
+      const a = num(parts[0]), b = num(parts[1]);
       if (!isFinite(a) || !isFinite(b)) continue;
       // No Brasil a longitude é sempre menor que -34; a latitude, maior.
       if (a < -34 && b >= -34) { lon = a; lat = b; } else { lat = a; lon = b; }
@@ -315,7 +323,7 @@ export function parseImport(text, filename = '') {
       const n = parseInt(rest[0], 10);
       if (n >= 20 && n <= 130 && /^\d+$/.test(rest[0])) {
         limit = n; // "lat,lon,limite,sentido" (formato do próprio app)
-        const h = parseFloat(rest[1]);
+        const h = num(rest[1]);
         if (h >= 0 && h <= 360) heading = h;
       } else limit = limitFrom(rest.join(' '));
     }
@@ -356,12 +364,15 @@ export async function importList(items) {
     if (!isFinite(lat) || !isFinite(lon)) continue;
     const dup = near({ lat, lon }, kind);
     if (dup) {
-      if (it.limit && !dup.limit) dup.limit = it.limit; // completa o limite que faltava
+      if (it.limit && !dup.limit) dup.limit = +it.limit; // completa o que faltava
+      if (it.heading != null && dup.heading == null) dup.heading = +it.heading;
+      if (it.note && !dup.note) dup.note = it.note;
       continue;
     }
     const r = {
       ...(kind ? { kind } : {}),
-      id: uid(), lat, lon, limit: it.limit ?? null, heading: it.heading ?? null,
+      id: uid(), lat, lon, limit: it.limit != null && isFinite(+it.limit) ? +it.limit : null,
+      heading: it.heading != null && isFinite(+it.heading) ? +it.heading : null,
       source: it.source || 'importado', osmId: it.osmId || null, note: it.note || '',
       confirmations: it.confirmations ?? 0, denials: it.denials ?? 0,
       created: it.created || Date.now(), lastSeen: it.lastSeen || null,

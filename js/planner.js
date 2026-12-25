@@ -108,11 +108,15 @@ export function buildPlan(trip, stops, prefs, depart) {
     day.end = { along, time: new Date(clock), ...stop };
     day.distance = along - day.start.along;
     days.push(day);
-    const next = new Date(clock);
-    next.setDate(next.getDate() + 1);
+    // Sai no horário escolhido depois de descansar pelo menos 7 h — sem
+    // pular um dia inteiro quando a chegada é de madrugada (ex.: 2h50).
+    let next = new Date(clock);
     next.setHours(P.nextDayHour, 0, 0, 0);
-    // Chegou de madrugada? Sai no horário escolhido do mesmo dia seguinte ao descanso.
-    if (next - clock < 7 * 3600000) next.setTime(clock.getTime() + 8 * 3600000);
+    if (next - clock < 7 * 3600000) next = new Date(clock.getTime() + 8 * 3600000);
+    // Descanso terminou de madrugada? Espera o horário de saída do mesmo dia.
+    const manha = new Date(next);
+    manha.setHours(P.nextDayHour, 0, 0, 0);
+    if (manha > next && manha - next < 5 * 3600000) next = manha;
     clock = next;
     day = { n: days.length + 1, date: new Date(clock), start: { along, time: new Date(clock) }, items: [], driveSec: 0 };
     sinceBreak = 0;
@@ -177,8 +181,8 @@ export function buildPlan(trip, stops, prefs, depart) {
   // Pedágios por dia e totais.
   const toll = tollEstimate(pois, P.tollAvg);
   for (const d of days) {
-    d.tolls = toll.plazas.filter((p) => p.along >= d.start.along && p.along < d.end.along + 1);
-    d.tollCost = d.tolls.reduce((a, p) => a + (p.price || P.tollAvg), 0);
+    d.tolls = toll.plazas.filter((p) => p.along >= d.start.along && (p.along < d.end.along || (d.end.arrival && p.along <= d.end.along)));
+    d.tollCost = d.tolls.reduce((a, p) => a + (p.price != null ? p.price : P.tollAvg), 0);
     d.night = nightWarn.has(d.n);
   }
   const liters = total / KM / P.kmPerL;

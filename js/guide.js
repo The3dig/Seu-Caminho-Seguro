@@ -65,6 +65,30 @@ export function closedOn(hours, date) {
   return open === false || open === null;
 }
 
+// Hora em que fecha no dia da visita (minutos desde 0h), ou null se não sabe.
+// "Tu-Su 10:00-17:00" numa terça → 1020. Museu que fecha 17h não entra no
+// roteiro de quem chega 17h30.
+export function closesAt(hours, date) {
+  const h = String(hours || '');
+  if (!h || /24\/7/.test(h)) return null;
+  const d = ORDER[new Date(date).getDay()];
+  let close = null;
+  for (const r of h.split(';').map((x) => x.trim()).filter(Boolean)) {
+    const m = r.match(/^((?:Mo|Tu|We|Th|Fr|Sa|Su)(?:-(?:Mo|Tu|We|Th|Fr|Sa|Su))?(?:,(?:Mo|Tu|We|Th|Fr|Sa|Su)(?:-(?:Mo|Tu|We|Th|Fr|Sa|Su))?)*)\s+(.+)$/);
+    if (!m) return null;
+    const hit = m[1].split(',').some((part) => { const [a, b] = part.split('-'); return inRange(d, a, b); });
+    if (!hit) continue;
+    const faixa = m[2].match(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/g);
+    if (faixa) {
+      close = Math.max(...faixa.map((f) => {
+        const [, , , hh, mm] = f.match(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})/);
+        return (+hh) * 60 + (+mm);
+      }));
+    }
+  }
+  return close;
+}
+
 async function wikiLine(tag) {
   const m = String(tag || '').match(/^([a-z]{2,3}):(.+)$/);
   if (!m || m[1] !== 'pt') return '';
@@ -104,7 +128,7 @@ export async function sightsNear(pt, arrive = new Date(), radius = 4000) {
     if (lat == null || !t.name) continue;
     const type = typeOf(t);
     const score = TYPES[type].pts + (t.wikidata ? 4 : 0) + (t.wikipedia ? 4 : 0) + (t.tourism ? 1 : 0) + (t.opening_hours ? 1 : 0);
-    const it = { name: t.name, type, lat, lon, score, hours: t.opening_hours || '', wiki: t.wikipedia || '', site: t.website || t['contact:website'] || '', d: dist(pt, { lat, lon }) };
+    const it = { name: t.name, type, lat, lon, score, hours: t.opening_hours || '', wiki: t.wikipedia || '', site: /^https?:\/\//i.test(t.website || t['contact:website'] || '') ? (t.website || t['contact:website']) : '', d: dist(pt, { lat, lon }) };
     const k = norm(t.name);
     const prev = seen.get(k);
     if (!prev || prev.score < it.score) seen.set(k, it);
@@ -128,12 +152,17 @@ export async function sightsNear(pt, arrive = new Date(), radius = 4000) {
   // Fechado no dia ou sem tempo: vai para "também vale" (outro dia).
   const start = new Date(arrive).getTime() + 15 * 60000; // chega e estaciona
   const cutoff = new Date(start); cutoff.setHours(18, 0, 0, 0);
-  const budget = Math.max(cutoff.getTime() - start, 60 * 60000);
+  const budget = Math.max(cutoff.getTime() - start, 0); // chegou à noite: tudo vai para "também vale"
   const pick = [], more = [];
   let used = 0;
   for (const it of kept) { // já em ordem de importância
     it.min = TYPES[it.type].min;
     if (closedOn(it.hours, start)) { it.closed = true; more.push(it); continue; }
+    const fecha = closesAt(it.hours, start);
+    const visitaTermina = new Date(start + used + (it.min + 8) * 60000);
+    if (fecha != null && visitaTermina.getHours() * 60 + visitaTermina.getMinutes() > fecha) {
+      it.closed = true; more.push(it); continue;
+    }
     const need = (it.min + 8) * 60000; // visita + caminhada média
     if (pick.length >= 6 || used + need > budget) { more.push(it); continue; }
     pick.push(it); used += need;
@@ -206,7 +235,7 @@ out center tags 500;`);
     const d = dist(pt, { lat, lon });
     const score = (t.wikidata ? 5 : 0) + (t.wikipedia ? 3 : 0) + (t.tourism || t.historic ? 2 : 0) + (t.website || t['contact:website'] || t['contact:instagram'] ? 1 : 0)
       + (t.opening_hours ? 1 : 0) + (t.cuisine ? 1 : 0) + (t.amenity === 'restaurant' ? 1 : 0) - d / 2000;
-    out.push({ name: t.name, lat, lon, d, score, kind: KIND[t.amenity] || 'Restaurante', cuisine: cuisinePt(t.cuisine), hours: t.opening_hours || '', site: t.website || t['contact:website'] || '' });
+    out.push({ name: t.name, lat, lon, d, score, kind: KIND[t.amenity] || 'Restaurante', cuisine: cuisinePt(t.cuisine), hours: t.opening_hours || '', site: /^https?:\/\//i.test(t.website || t['contact:website'] || '') ? (t.website || t['contact:website']) : '' });
   }
   const seenN = new Set();
   return out.sort((x, y) => y.score - x.score).filter((x) => { const k = norm(x.name); if (seenN.has(k)) return false; seenN.add(k); return true; }).slice(0, 10);

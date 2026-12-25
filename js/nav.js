@@ -1,6 +1,6 @@
 // Motor de navegação: acompanha o GPS na rota FIXA (sem recálculo), avisa
 // radares, manobras, postos e cansaço. Também funciona sem rota ("só radar").
-import { dist, bearing, angleDiff, locate, makeLine, pointAt, fmtDist } from './geo.js';
+import { dist, bearing, angleDiff, locate, makeLine, pointAt, fmtDist, projSeg } from './geo.js';
 
 // 5.7 -> "5 reais e 70"
 export function sayMoney(v) {
@@ -96,17 +96,31 @@ export class Nav {
       this.box = { s: b.s - m, n: b.n + m, w: b.w - m, e: b.e + m };
     }
     const bx = this.box;
+    const pts = this.line.pts, cum = this.line.cum;
     for (const r of radars) {
       if (r.lat < bx.s || r.lat > bx.n || r.lon < bx.w || r.lon > bx.e) continue;
       if (!isActive(r) && (!this.insist || isHazard(r))) continue; // buraco consertado: some
-      const loc = locate(this.line, r, 0, this.line.pts.length - 1, this.radarRadius);
-      if (!loc) continue;
-      // Radar com sentido conhecido: ignora se for da pista contrária.
-      if (r.heading != null) {
-        const h = pointAt(this.line, loc.along).heading;
-        if (angleDiff(h, r.heading) > 70) continue;
+      // Todas as passagens da rota perto do radar (ida e volta pela mesma
+      // estrada contam como duas): agrupa trechos vizinhos e fica com o
+      // ponto mais perto de cada passagem.
+      const deg = this.radarRadius / 111000 + 0.002;
+      const passagens = [];
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i], b = pts[i + 1];
+        if ((a.lat - r.lat > deg && b.lat - r.lat > deg) || (r.lat - a.lat > deg && r.lat - b.lat > deg)) continue;
+        if ((a.lon - r.lon > deg * 1.5 && b.lon - r.lon > deg * 1.5) || (r.lon - a.lon > deg * 1.5 && r.lon - b.lon > deg * 1.5)) continue;
+        const pr = projSeg(r, a, b);
+        if (pr.d > this.radarRadius) continue;
+        const along = cum[i] + pr.t * (cum[i + 1] - cum[i]);
+        const ult = passagens[passagens.length - 1];
+        if (ult && along - ult.along < 300) { if (pr.d < ult.d) { ult.along = along; ult.d = pr.d; } }
+        else passagens.push({ along, d: pr.d });
       }
-      out.push({ r, along: loc.along });
+      for (const pas of passagens) {
+        // Radar com sentido conhecido: ignora a passagem da pista contrária.
+        if (r.heading != null && angleDiff(pointAt(this.line, pas.along).heading, r.heading) > 70) continue;
+        out.push({ r, along: pas.along, key: `${r.id}@${Math.round(pas.along / 100)}` });
+      }
     }
     return out.sort((a, b) => a.along - b.along);
   }
@@ -117,8 +131,11 @@ export class Nav {
     if (this.line) {
       const loc = locate(this.line, r, 0, this.line.pts.length - 1, this.radarRadius);
       if (loc && !this.routeRadars.some((x) => x.r.id === r.id)) {
-        this.routeRadars.push({ r, along: loc.along });
+        const key = `${r.id}@${Math.round(loc.along / 100)}`;
+        this.routeRadars.push({ r, along: loc.along, key });
         this.routeRadars.sort((a, b) => a.along - b.along);
+        this.spoken.set(key, 0);
+        this.asked.add(key);
       }
     }
     this.spoken.set(r.id, 0);
@@ -132,9 +149,11 @@ export class Nav {
 
   update(fix) {
     const prev = this.lastFix;
-    const dt = prev ? Math.min(10, (fix.time - prev.time) / 1000) : 0;
+    const rawDt = prev ? (fix.time - prev.time) / 1000 : 0;
+    const dt = Math.max(0, Math.min(10, rawDt));
     let speed = fix.speed;
-    if ((speed == null || isNaN(speed)) && prev && dt > 0) speed = dist(prev, fix) / dt;
+    // Buraco de GPS grande: não deriva velocidade (sairia errada e gritaria "Reduza!").
+    if ((speed == null || isNaN(speed)) && prev && rawDt > 0.5 && rawDt <= 15) speed = dist(prev, fix) / rawDt;
     speed = speed || 0;
     let heading = fix.heading;
     if ((heading == null || isNaN(heading)) && prev && dist(prev, fix) > 3) heading = bearing(prev, fix);
@@ -155,14 +174,20 @@ export class Nav {
   updateRoute(f, kmh, state) {
     const n = this.line.pts.length - 1;
     let loc = locate(this.line, f, Math.max(0, this.hint - 30), Math.min(n, this.hint + 250));
-    if (!loc || loc.offset > 150) {
+    this.fixCount = (this.fixCount || 0) + 1;
+    // De tempos em tempos confere a rota inteira: se a janela rápida travou
+    // numa pista paralela, a busca completa destrava.
+    if (!loc || loc.offset > 150 || this.fixCount % 15 === 0) {
       const full = locate(this.line, f);
-      if (full && (!loc || full.offset < loc.offset)) loc = full;
+      if (full && (!loc || full.offset < loc.offset - 30)) loc = full;
     }
+    // GPS impreciso (túnel, prédios) não é "saiu da rota": o limite cresce
+    // com a precisão que o aparelho declara.
+    const offLimit = Math.max(OFF_ROUTE_M, Math.min(f.accuracy || 0, 300));
     if (loc) {
-      if (loc.offset > OFF_ROUTE_M) this.offCount++;
+      if (loc.offset > offLimit) this.offCount++;
       else this.offCount = 0;
-      if (loc.offset <= OFF_ROUTE_M) {
+      if (loc.offset <= offLimit) {
         this.hint = loc.index;
         this.progress = loc.along;
       }
@@ -170,7 +195,10 @@ export class Nav {
     const wasOff = this.offRoute;
     // Chegou perto do destino (mesmo fora da linha, ex.: procurando vaga)?
     const destPt = this.line.pts[this.line.pts.length - 1];
-    if (!this.arrived && dist(f, destPt) < 70) this.arrivedNow = true;
+    // Só é chegada se já rodou quase a rota toda (destino perto da saída,
+    // volta no quarteirão e ida-e-volta não encerram a viagem no começo).
+    if (!this.arrived && dist(f, destPt) < 70 &&
+        (this.line.length - this.progress < 400 || this.progress > this.line.length * 0.9)) this.arrivedNow = true;
     // Depois de chegar, não reclama de "fora da rota".
     if (this.arrived || this.arrivedNow) this.offCount = 0;
     this.offRoute = this.offCount >= 3;
@@ -193,29 +221,31 @@ export class Nav {
     const total = this.line.length;
     state.progress = p;
     state.remaining = Math.max(0, total - p);
-    state.remainingSec = this.trip.duration * (state.remaining / total);
+    state.remainingSec = total > 0 && this.trip.duration > 0 ? this.trip.duration * (state.remaining / total) : 0;
     state.total = total;
 
     // Radares
     if (!this.offRoute) {
-      // O próximo radar e o próximo buraco/lombada/perigo, cada um no seu tempo.
-      const ahead = this.routeRadars.find((x) => x.along > p - 15 && !isHazard(x.r));
-      if (ahead) {
-        const d = ahead.along - p;
-        const lim = ahead.r.limit || limitAt(this.limits, ahead.along);
-        this.alertRadar(ahead.r, d, kmh, lim);
-        if (d <= this.thresholds[0]) state.radar = { r: ahead.r, d, limit: lim, over: lim && kmh > lim + 2 };
-      }
-      const haz = this.routeRadars.find((x) => x.along > p - 15 && isHazard(x.r));
-      if (haz) {
-        const d = haz.along - p;
-        this.alertRadar(haz.r, d, kmh);
-        if (d <= this.hazThresholds[0] && (!state.radar || d < state.radar.d)) state.radar = { r: haz.r, d, hazard: HAZARDS[haz.r.kind] }; // o mais perto aparece
+      // TODOS os radares/perigos dentro do maior limiar avisam (dois radares
+      // seguidos não escondem um ao outro); na tela fica o mais perto.
+      for (const x of this.routeRadars) {
+        const d = x.along - p;
+        if (d < -15) continue;
+        if (d > this.thresholds[0]) break;
+        const lim = isHazard(x.r) ? null : (x.r.limit || limitAt(this.limits, x.along));
+        this.alertRadar(x.r, d, kmh, lim, x.key);
+        const naTela = isHazard(x.r) ? d <= this.hazThresholds[0] : true;
+        if (naTela && (!state.radar || d < state.radar.d)) {
+          state.radar = isHazard(x.r)
+            ? { r: x.r, d, hazard: HAZARDS[x.r.kind] }
+            : { r: x.r, d, limit: lim, over: lim && kmh > lim + 2 };
+        }
       }
       for (const x of this.routeRadars) {
         if (x.along > p - 40) break;
-        if (this.spoken.has(x.r.id) && !this.asked.has(x.r.id)) {
-          this.asked.add(x.r.id);
+        const key = x.key || x.r.id;
+        if (this.spoken.has(key) && !this.asked.has(key)) {
+          this.asked.add(key);
           this.ui.askConfirm(x.r);
         }
       }
@@ -225,7 +255,7 @@ export class Nav {
     }
 
     // Manobras (depois de chegar, silêncio: você pode estar dando a volta atrás de vaga)
-    const step = this.arrived ? null : this.steps.find((s) => s.along > p + 15);
+    const step = this.arrived || this.offRoute ? null : this.steps.find((s) => s.along > p + 15);
     if (step) {
       const d = step.along - p;
       state.step = step;
@@ -261,14 +291,14 @@ export class Nav {
     }
 
     // Postos e paradas à frente
-    const avg = total / this.trip.duration; // m/s médio previsto
+    const avg = total > 0 && this.trip.duration > 0 ? total / this.trip.duration : 0; // m/s médio previsto
     const next = {};
     for (const cat of ['fuel', 'food', 'rest', 'lodging']) {
       next[cat] = this.pois.filter((x) => x.cat === cat && x.along > p - 50).slice(0, 4)
-        .map((x) => ({ ...x, d: x.along - p, sec: (x.along - p) / avg }));
+        .map((x) => ({ ...x, d: x.along - p, sec: avg ? (x.along - p) / avg : 0 }));
     }
     state.next = next;
-    this.fuelWarnings(p);
+    if (!this.offRoute) this.fuelWarnings(p);
 
     // Limite de velocidade da via (dados do mapa)
     const roadLimit = this.offRoute ? null : limitAt(this.limits, p);
@@ -289,7 +319,7 @@ export class Nav {
       if (next && next[0] - p <= look && next[2] < known && next[1] - next[0] >= 300) {
         const d = next[0] - p;
         state.limitDrop = { limit: next[2], d };
-        if (warnOn && !this.dropSpoken.has(next[0]) && !state.radar) {
+        if (warnOn && !this.dropSpoken.has(next[0]) && !this.radarCobre(state)) {
           this.dropSpoken.add(next[0]);
           if (this.insist || kmh > next[2] + 3) {
             beep({ times: 2, freq: 900, dur: 0.12, force: this.insist });
@@ -308,7 +338,7 @@ export class Nav {
       const waited = Date.now() - this.overSince > 4000;
       // No modo insistente, repete a cada 15 s enquanto continuar acima.
       const again = this.insist && this.overWarned && Date.now() - this.lastOverSpeak > 15000;
-      if (((!this.overWarned && (justDropped || waited)) || again) && warnOn && !state.radar) {
+      if (((!this.overWarned && (justDropped || waited)) || again) && warnOn && !this.radarCobre(state)) {
         this.overWarned = true;
         this.lastOverSpeak = Date.now();
         beep({ times: justDropped ? 2 : 1, freq: 1200, dur: 0.12, force: this.insist });
@@ -326,9 +356,9 @@ export class Nav {
       // Parou há pouco (sono, café…)? A pausa planejada vira opcional e fica em silêncio.
       const agoMin = this.lastStopEnd ? Math.round((Date.now() - this.lastStopEnd) / 60000) : null;
       const optional = ps.kind === 'pausa' && (this.inStop || (agoMin != null && agoMin < 45));
-      state.planned = { ...ps, d, sec: d / avg, optional, agoMin };
+      state.planned = { ...ps, d, sec: avg ? d / avg : 0, optional, agoMin };
       const lvl = d <= 1200 ? 2 : d <= 5500 ? 1 : 0;
-      if (!optional && lvl > (this.plannedSpoken.get(ps.along) || 0)) {
+      if (!optional && !this.offRoute && lvl > (this.plannedSpoken.get(ps.along) || 0)) {
         this.plannedSpoken.set(ps.along, lvl);
         const why = ps.kind === 'pernoite' ? 'Pernoite planejado' : ps.kind === 'pausa' ? 'Pausa planejada' : `Parada para ${ps.kind}`;
         speak(`${why} em ${sayDist(d)}: ${ps.name}.`);
@@ -336,14 +366,19 @@ export class Nav {
     }
   }
 
-  alertRadar(r, d, kmh, limit = r.limit) {
-    if (isHazard(r)) return this.alertHazard(r, d);
-    const last = this.spoken.get(r.id) ?? Infinity;
+  // Radar perto na tela já cobre o aviso de limite? Só se tiver limite e estiver perto.
+  radarCobre(state) {
+    return !!(state.radar && !state.radar.hazard && state.radar.limit && state.radar.d <= 500);
+  }
+
+  alertRadar(r, d, kmh, limit = r.limit, key = r.id) {
+    if (isHazard(r)) return this.alertHazard(r, d, key);
+    const last = this.spoken.get(key) ?? Infinity;
     const crossed = this.thresholds.filter((t) => d <= t);
     if (crossed.length) {
       const t = crossed[crossed.length - 1];
       if (t < last) {
-        this.spoken.set(r.id, t);
+        this.spoken.set(key, t);
         const lim = limit ? `, limite ${limit}` : '';
         const isLast = t === this.thresholds[this.thresholds.length - 1];
         // Radar que você já negou continua avisando (pode ter voltado ou ser móvel).
@@ -369,14 +404,14 @@ export class Nav {
   }
 
   // "Buraco em 400 metros." … "Buraco!" — bipe mais grave que o do radar.
-  alertHazard(r, d) {
+  alertHazard(r, d, key = r.id) {
     const h = HAZARDS[r.kind];
-    const last = this.spoken.get(r.id) ?? Infinity;
+    const last = this.spoken.get(key) ?? Infinity;
     const crossed = this.hazThresholds.filter((t) => d <= t);
     if (!crossed.length) return;
     const t = crossed[crossed.length - 1];
     if (t >= last) return;
-    this.spoken.set(r.id, t);
+    this.spoken.set(key, t);
     const force = this.insist;
     beep({ times: 2, freq: 520, force });
     speak(t === this.hazThresholds[this.hazThresholds.length - 1] ? `${h.word}!` : `${h.word} em ${sayDist(d)}.`, { urgent: true, force });
@@ -445,7 +480,7 @@ export class Nav {
 
   // ---------- Sem rota: só radar ----------
   updateFree(f, kmh, state) {
-    if (f.heading == null || kmh < (this.walk ? 1.5 : 8)) return;
+    if (f.heading == null || kmh < (this.walk ? 1.5 : 3)) return;
     const bests = {};
     for (const r of this.allRadars) {
       if (!isActive(r) && (!this.insist || isHazard(r))) continue;
@@ -463,19 +498,19 @@ export class Nav {
         this.freeNear.set(r.id, Math.min(prevMin ?? d, d));
         const k = isHazard(r) ? 'h' : 'r'; // radar e perigo não escondem um ao outro
         if (!bests[k] || d < bests[k].d) bests[k] = { r, d };
+        // Todos dentro do limiar avisam, não só o mais perto.
+        if (d <= this.thresholds[0]) this.alertRadar(r, d, kmh);
       } else if (prevMin != null && prevMin < 120 && d > 50 && this.spoken.has(r.id) && !this.asked.has(r.id)) {
         this.asked.add(r.id);
         this.ui.askConfirm(r);
       }
     }
     const best = bests.r, bh = bests.h;
-    if (best) {
-      this.alertRadar(best.r, best.d, kmh);
-      if (best.d <= this.thresholds[0]) state.radar = { ...best, limit: best.r.limit, over: best.r.limit && kmh > best.r.limit + 2 };
+    if (best && best.d <= this.thresholds[0]) {
+      state.radar = { ...best, limit: best.r.limit, over: best.r.limit && kmh > best.r.limit + 2 };
     }
-    if (bh) {
-      this.alertRadar(bh.r, bh.d, kmh);
-      if (bh.d <= this.hazThresholds[0] && (!state.radar || bh.d < state.radar.d)) state.radar = { ...bh, hazard: HAZARDS[bh.r.kind] };
+    if (bh && bh.d <= this.hazThresholds[0] && (!state.radar || bh.d < state.radar.d)) {
+      state.radar = { ...bh, hazard: HAZARDS[bh.r.kind] };
     }
   }
 

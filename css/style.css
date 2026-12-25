@@ -66,7 +66,7 @@ input:focus { outline: 2px solid var(--accent); }
 .list li .grow { flex: 1; min-width: 0; }
 .list li .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list li .sub { color: var(--muted); font-size: 13px; }
-.list li .btn { padding: 8px 10px; }
+.list li .btn { padding: 12px 12px; min-height: 44px; min-width: 44px; }
 
 .alt { background: var(--panel); border: 2px solid transparent; border-radius: 12px; padding: 12px; margin: 8px 0; cursor: pointer; }
 .alt.sel { border-color: var(--accent); }
@@ -198,7 +198,7 @@ a.btn.round { color: var(--text); }
 .quick .btn { flex: 0 0 auto; padding: 10px 14px; border-radius: 999px; font-weight: 600; }
 .quick .btn.unset { opacity: .6; border: 1px dashed #4a5b6c; background: none; }
 .chips.sugg { justify-content: flex-start; margin-top: 8px; }
-.chips.sugg .btn { font-size: 13px; padding: 6px 10px; border-radius: 999px; min-width: 0; font-weight: 500; max-width: 100%; }
+.chips.sugg .btn { font-size: 13px; padding: 10px 12px; min-height: 40px; border-radius: 999px; min-width: 0; font-weight: 500; max-width: 100%; }
 .chips.sugg .btn small { opacity: .65; font-weight: 400; }
 .chips.sugg .btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
 .modal { position: fixed; inset: 0; z-index: 2500; background: #000a; display: flex; align-items: flex-end; justify-content: center; }
@@ -242,7 +242,7 @@ body.night .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(
 .hotels .list li { padding: 8px 10px; }
 .links { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .links a { font-size: 13px; padding: 6px 10px; }
-.tabs button span { font-size: 10px; }
+.tabs button span { font-size: 11px; }
 
 /* Paradas e cidades */
 .reasons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -361,7 +361,7 @@ body.picking #map { bottom: 0; }
 .krav .k-shadow { position: absolute; left: 50%; bottom: 6px; width: 22px; height: 8px; margin-left: -11px; border-radius: 50%; background: rgba(0,0,0,.4); }
 .krav .k-fx { position: absolute; inset: 0; overflow: visible; }
 .krav .k-fx > * { position: absolute; }
-.krav .k-say { position: absolute; left: 50%; bottom: 82px; transform: translateX(-50%); white-space: nowrap; background: #fff; color: #111;
+.krav .k-say { position: absolute; left: 50%; bottom: 82px; transform: translateX(-50%); white-space: normal; max-width: 70vw; text-align: center; background: #fff; color: #111;
   font: 900 13px/1 system-ui, sans-serif; padding: 5px 8px; border-radius: 10px; border: 2px solid #111; box-shadow: 0 2px 6px #0008; }
 .krav .k-say::after { content: ''; position: absolute; left: 50%; bottom: -7px; margin-left: -5px; border: 5px solid transparent; border-top-color: #111; border-bottom: 0; }
 @keyframes k-jump { 0%,100% { transform: translateX(-50%) translateY(0) scale(1,1); } 15% { transform: translateX(-50%) scale(1.15,.85); }
@@ -509,3 +509,5 @@ body.driving.near-turn .krav .k-say { display: none; }
 .tl .closed { color: var(--red); }
 .typical { background: rgba(255,200,80,.08); border-left: 3px solid var(--gold); padding: 8px 10px; border-radius: 8px; margin: 6px 0 8px; font-size: 14px; }
 #foodBox { margin-top: 14px; }
+
+.friend-mk.stale { opacity: .55; filter: grayscale(.7); }

@@ -94,7 +94,7 @@ async function fetchRadarsTolls(line, onProgress = () => {}, onPartial = null) {
   return { radarEls: [...radars.values()], tollEls: [...tolls.values()], complete: ok === parts.length };
 }
 
-async function overpass(query) {
+async function overpass(query, ms = 100000) {
   let lastErr;
   for (const url of OVERPASS) {
     try {
@@ -102,7 +102,7 @@ async function overpass(query) {
         method: 'POST',
         body: 'data=' + encodeURIComponent(query),
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      }, 100000); // trechos longos de estrada podem levar ~1 min
+      }, ms); // trechos longos de estrada podem levar ~1 min
       if (res.ok) return (await res.json()).elements || [];
       lastErr = new Error('Overpass ' + res.status);
     } catch (e) {
@@ -171,6 +171,19 @@ function payFrom(tags) {
   return Object.keys(pay).length ? pay : null;
 }
 
+// Adensa a linha a cada ~passo metros: em reta longa, os círculos de busca
+// (around) precisam se encostar, senão posto no meio da reta não vem.
+export function densify(pts, passo) {
+  const out = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const d = Math.hypot((b.lat - a.lat) * 111320, (b.lon - a.lon) * 111320 * Math.cos((a.lat * Math.PI) / 180));
+    const n = Math.max(1, Math.ceil(d / passo));
+    for (let k = 1; k <= n; k++) out.push({ lat: a.lat + ((b.lat - a.lat) * k) / n, lon: a.lon + ((b.lon - a.lon) * k) / n });
+  }
+  return out;
+}
+
 // line: {pts,cum,length}. onProgress(fração). onPartial({radars, pois}):
 // radares e pedágios chegam antes (em segundos), os postos depois.
 // Um trecho que falhar não derruba o resto (complete = false).
@@ -179,13 +192,13 @@ export async function fetchAlongRoute(line, radius = 400, onProgress = () => {},
   let rt = null, rtErr = null;
   try {
     rt = await fetchRadarsTolls(line, (f) => onProgress(f * 0.35), onPartial && ((p) => onPartial({
-      radars: p.radars.map(toRadar).filter((r) => r.lat != null),
+      radars: p.radars.map(toRadar).filter((r) => r.lat != null && locate(line, r, 0, line.pts.length - 1, 300)),
       pois: p.tolls.map((el) => toPoi(el, line, radius)).filter(Boolean).sort((a, b) => a.along - b.along),
     })));
   } catch (e) { rtErr = e; }
 
   // 2) postos, restaurantes, paradas e hotéis (mais pesado)
-  const simple = simplify(line.pts, 25);
+  const simple = densify(simplify(line.pts, 25), Math.max(200, radius * 1.4));
   const CHUNK = 120;
   const chunks = [];
   for (let i = 0; i < simple.length - 1; i += CHUNK - 1) chunks.push(simple.slice(i, i + CHUNK));
@@ -209,7 +222,8 @@ export async function fetchAlongRoute(line, radius = 400, onProgress = () => {},
     if (p) pois.push(p);
   }
   pois.sort((a, b) => a.along - b.along);
-  const radars = (rt?.radarEls || []).map(toRadar).filter((r) => r.lat != null);
+  const radars = (rt?.radarEls || []).map(toRadar)
+    .filter((r) => r.lat != null && locate(line, r, 0, line.pts.length - 1, 300));
   return { pois, radars, complete: !!rt?.complete && okChunks === chunks.length };
 }
 
@@ -233,7 +247,7 @@ export function tollPlazas(pois) {
   for (const p of pois.filter((x) => x.cat === 'toll').sort((a, b) => a.along - b.along)) {
     const last = plazas[plazas.length - 1];
     if (last && p.along - last.along < 600) {
-      if (!last.price && p.price) last.price = p.price;
+      if (last.price == null && p.price != null) last.price = p.price;
       if (last.name === 'Pedágio' && p.name !== 'Pedágio') last.name = p.name;
       continue;
     }
@@ -247,7 +261,7 @@ export function tollEstimate(pois, avgPrice) {
   const plazas = tollPlazas(pois);
   let total = 0, known = 0;
   for (const p of plazas) {
-    if (p.price) { total += p.price; known++; } else total += avgPrice;
+    if (p.price != null) { total += p.price; known++; } else total += avgPrice;
   }
   return { plazas, total, known };
 }
@@ -269,7 +283,7 @@ out center tags 60;`);
       kind: KIND[t.tourism] || 'Hospedagem',
       stars: parseInt(t.stars, 10) || null,
       phone: t.phone || t['contact:phone'] || '',
-      site: t.website || t['contact:website'] || '',
+      site: /^https?:\/\//i.test(t.website || t['contact:website'] || '') ? (t.website || t['contact:website']) : '',
       d: Math.hypot((lat - pt.lat) * 111000, (lon - pt.lon) * 111000 * Math.cos(pt.lat * Math.PI / 180)),
     };
   }).filter((x) => x.lat != null && x.name !== 'Hospedagem').sort((a, b) => a.d - b.d).slice(0, 8);
@@ -298,25 +312,33 @@ function parseLimit(v) {
 }
 
 export async function fetchSpeedLimits(line, onProgress = () => {}) {
-  const simple = simplify(line.pts, 15);
-  const CHUNK = 120;
+  const simple = densify(simplify(line.pts, 15), 35);
+  const CHUNK = 160;
   const ways = [];
   const seen = new Set();
   const chunks = [];
   for (let i = 0; i < simple.length - 1; i += CHUNK - 1) chunks.push(simple.slice(i, i + CHUNK));
-  for (let c = 0; c < chunks.length; c++) {
-    const coordStr = chunks[c].map((p) => `${p.lat.toFixed(5)},${p.lon.toFixed(5)}`).join(',');
-    const els = await overpass(`[out:json][timeout:90];
+  let done = 0;
+  // Trecho que falhar não apaga os outros: limite parcial ainda avisa.
+  await pool(chunks, 2, async (ch) => {
+    const coordStr = ch.map((p) => `${p.lat.toFixed(5)},${p.lon.toFixed(5)}`).join(',');
+    try {
+      const els = await overpass(`[out:json][timeout:60];
 way(around:20,${coordStr})["highway"]["maxspeed"];
-out tags geom;`);
-    for (const el of els) {
-      if (seen.has(el.id) || !el.geometry) continue;
-      seen.add(el.id);
-      const limit = parseLimit(el.tags.maxspeed);
-      if (limit) ways.push({ limit, pts: el.geometry.map((g) => ({ lat: g.lat, lon: g.lon })) });
-    }
-    onProgress((c + 1) / chunks.length);
-  }
+out tags geom;`, 45000);
+      for (const el of els) {
+        if (seen.has(el.id) || !el.geometry) continue;
+        seen.add(el.id);
+        const t = el.tags || {};
+        const limit = parseLimit(t.maxspeed);
+        if (limit && limit >= 20 && limit <= 130) {
+          ways.push({ limit, limitF: parseLimit(t['maxspeed:forward']), limitB: parseLimit(t['maxspeed:backward']),
+            pts: el.geometry.map((g) => ({ lat: g.lat, lon: g.lon })) });
+        }
+      }
+    } catch { /* segue com o que já veio */ }
+    onProgress(++done / chunks.length);
+  });
   return matchLimits(line, ways);
 }
 
@@ -329,7 +351,7 @@ export function matchLimits(line, ways) {
   for (const w of ways) {
     for (let i = 0; i < w.pts.length - 1; i++) {
       const a = w.pts[i], b = w.pts[i + 1];
-      const seg = { a, b, limit: w.limit, brg: bearing(a, b) };
+      const seg = { a, b, limit: w.limit, limitF: w.limitF, limitB: w.limitB, brg: bearing(a, b) };
       const n = Math.max(1, Math.ceil(Math.hypot(b.lat - a.lat, b.lon - a.lon) / (CELL / 2)));
       const cells = new Set();
       for (let j = 0; j <= n; j++) cells.add(key(a.lat + (b.lat - a.lat) * j / n, a.lon + (b.lon - a.lon) * j / n));
@@ -348,7 +370,12 @@ export function matchLimits(line, ways) {
           const diff = angleDiff(seg.brg, p.heading);
           if (diff > 35 && diff < 145) continue; // via cruzando (viaduto, cruzamento)
           const d = projSeg(p, seg.a, seg.b).d;
-          if (d < bd) { bd = d; best = seg; }
+          if (d < bd) {
+            bd = d;
+            // Limite por sentido quando o mapa informa (pistas diferentes).
+            const lim = diff <= 35 ? (seg.limitF || seg.limit) : (seg.limitB || seg.limit);
+            best = { limit: lim };
+          }
         }
       }
     }

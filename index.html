@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0f1720">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
@@ -481,11 +481,12 @@
     <label>Distância máx. da estrada para postos/restaurantes (metros)</label>
     <input id="sPoiRadius" type="number" min="100" max="2000" step="50">
     <button class="btn primary wide" id="btnSaveSettings">Salvar</button>
+    <button class="btn wide" id="btnUpdateApp">✨ Verificar atualização do app</button>
     <button class="btn wide" id="btnShowIntro">🌅 Ver a abertura de novo</button>
     <button class="btn wide" id="btnResetSide">↺ Botões da viagem de volta ao lugar padrão</button>
     <p class="hint">Na viagem, <b>segure</b> um botão da lateral (🎯 🎵 ☕ Encerrar) e <b>arraste</b> para onde quiser.</p>
     <h3>Backup completo</h3>
-    <p class="hint">Guarda tudo num arquivo: radares, lugares, viagens, histórico, cidades e ajustes. Use para trocar de celular ou não perder nada.</p>
+    <p class="hint">Guarda tudo num arquivo: radares, lugares, viagens, histórico, cidades e ajustes (inclui códigos do grupo do amigo e chaves que você colou — não compartilhe o arquivo). Use para trocar de celular ou não perder nada.</p>
     <div class="row wrap">
       <button class="btn" id="btnBackup">💾 Fazer backup</button>
       <label class="btn file">📥 Restaurar backup<input type="file" id="restoreFile" accept=".json,application/json" hidden></label>

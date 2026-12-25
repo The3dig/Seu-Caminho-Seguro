@@ -1,5 +1,5 @@
 // Service worker: deixa o app funcionando sem internet.
-const VERSION = 'v63';
+const VERSION = 'v64';
 const APP = 'app-' + VERSION;
 const TILES = 'tiles';
 const MAX_TILES = 20000; // inclui o mapa baixado ao longo das rotas
@@ -14,10 +14,10 @@ const SHELL = [
   'lib/leaflet/leaflet.css', 'lib/leaflet/leaflet.js',
 ];
 
-// Sem estes o app não abre offline; os outros (ícones do Kravenox, por
-// exemplo) podem faltar sem derrubar o "pronto para usar sem internet".
-const ESSENCIAL = new Set(['./', 'index.html', 'css/style.css', 'js/app.js',
-  'lib/leaflet/leaflet.css', 'lib/leaflet/leaflet.js']);
+// Sem estes o app não abre offline: TODOS os códigos e estilos (o app.js
+// importa os outros módulos — faltar um é não abrir). Ícones e imagens do
+// Kravenox podem faltar sem derrubar o "pronto para usar sem internet".
+const ESSENCIAL = new Set(SHELL.filter((a) => /\.(html|css|js|webmanifest)$/.test(a) || a === './'));
 
 self.addEventListener('install', (e) => {
   // Guarda o app arquivo por arquivo: um arquivo falhar (sinal fraco, um
@@ -33,7 +33,11 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k !== APP && k !== TILES) await caches.delete(k);
+    // Só apaga caches DESTE app (versões antigas): o domínio é dividido com
+    // outros projetos do Rone, e o mapa preparado (tiles) fica.
+    for (const k of await caches.keys()) {
+      if (k !== APP && /^app-v\d+$/.test(k)) await caches.delete(k);
+    }
     await self.clients.claim();
   })());
 });
@@ -56,11 +60,19 @@ self.addEventListener('fetch', (e) => {
     e.respondWith((async () => {
       const c = await caches.open(TILES);
       const hit = await c.match(e.request);
-      if (hit) return hit;
+      if (hit) {
+        // Renova a posição do tile usado: a limpeza apaga os mais antigos, e
+        // o mapa da rota preparada não pode ser o primeiro a sumir.
+        e.waitUntil(c.put(e.request, hit.clone()).catch(() => {}));
+        return hit;
+      }
       try {
         const res = await fetch(e.request);
         // "opaque" = imagem pedida sem CORS: também serve para mostrar offline.
-        if (res.ok || res.type === 'opaque') { c.put(e.request, res.clone()); trimTiles(); }
+        // waitUntil: o navegador não encerra o service worker antes de gravar.
+        if (res.ok || res.type === 'opaque') {
+          e.waitUntil(c.put(e.request, res.clone()).then(trimTiles).catch(() => {}));
+        }
         return res;
       } catch {
         return new Response('', { status: 504 });
@@ -80,7 +92,9 @@ self.addEventListener('fetch', (e) => {
     // navegador (senão a versão nova demorava a chegar).
     const req = url.origin === location.origin ? fetch(url.href, { cache: 'no-cache', credentials: 'same-origin' }) : fetch(e.request);
     const net = req.then((res) => {
-      if (res.ok && (url.origin === location.origin)) cache.put(e.request, res.clone());
+      if (res.ok && (url.origin === location.origin)) {
+        e.waitUntil(cache.put(e.request, res.clone()).catch(() => {}));
+      }
       return res;
     });
     const timeout = new Promise((r) => setTimeout(r, 3000, null));

@@ -89,7 +89,11 @@ export async function pending() {
   return (await queue()).length;
 }
 
-const day = (t) => new Date(t).toISOString().slice(0, 10);
+// Dia no fuso da pessoa (passagem às 22h no Brasil não cai no dia seguinte).
+const day = (t) => {
+  const d = new Date(t);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 export const keyOf = (c) => `${c.city}|${c.uf || c.state}|${c.countryCode || ''}`;
 
 function upsert(place, item) {

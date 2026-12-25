@@ -63,8 +63,8 @@ export class Mascot {
     }
     this.moving = moving;
     if (!arrived) this.partied = false;
-    this.start();
     if (mode === 'off') { if (this.sleeping) this.wake(); return; }
+    this.start();
     if (arrived && !this.partied && !moving) { this.partied = true; this.cancel(); this.play('party'); return; }
     if (this.busy() || quiet) return;
     if (moving) {
@@ -83,7 +83,13 @@ export class Mascot {
   }
 
   busy() { return Date.now() < this.busyUntil; }
-  later(ms, fn) { this.timers.push(setTimeout(fn, ms)); }
+  later(ms, fn) {
+    const t = setTimeout(() => {
+      this.timers = this.timers.filter((x) => x !== t); // não acumula numa viagem longa
+      fn();
+    }, ms);
+    this.timers.push(t);
+  }
   cancel() {
     for (const t of this.timers) clearTimeout(t);
     this.timers = [];
@@ -302,6 +308,11 @@ export class Mascot {
     let last = performance.now();
     const loop = (ts) => {
       if (!this.el.isConnected) { this.running = false; this.cancel(); if (this.sleeping) this.wake(); return; }
+      // Parado/dormindo: confere só 2x por segundo (bateria em viagem longa).
+      if (!this.moving && !this.override && !this.busy() && ts - last < 500) {
+        requestAnimationFrame(loop);
+        return;
+      }
       const dt = Math.min(0.1, (ts - last) / 1000);
       last = ts;
       if (this.moving && !this.override) {

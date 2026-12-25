@@ -13,7 +13,10 @@ function open() {
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
-    });
+      req.onblocked = () => reject(new Error('banco de dados ocupado por outra aba do app'));
+    }).catch((e) => { dbPromise = null; throw e; }); // falhou uma vez: tenta de novo na próxima
+    // Pede ao navegador para não apagar os dados do app por falta de uso.
+    try { navigator.storage?.persist?.().catch(() => {}); } catch { /* ok */ }
   }
   return dbPromise;
 }
@@ -37,6 +40,9 @@ export const kv = {
 
 export const tracks = {
   all: () => tx('tracks', 'readonly', (s) => s.getAll()),
+  // Só os dados das faixas (sem o áudio): abrir o app não carrega todos os MP3 na memória.
+  meta: async () => (await tx('tracks', 'readonly', (s) => s.getAll())).map(({ blob, ...m }) => m),
+  get: (id) => tx('tracks', 'readonly', (s) => s.get(id)),
   put: (t) => tx('tracks', 'readwrite', (s) => s.put(t)),
   del: (id) => tx('tracks', 'readwrite', (s) => s.delete(id)),
 };

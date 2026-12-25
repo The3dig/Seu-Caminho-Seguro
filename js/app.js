@@ -19,6 +19,8 @@ import { sightsNear, typeInfo, hoursPt, closedOn, typicalFood, foodNear } from '
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// Link vindo do mapa/backup só abre se for http(s) — "javascript:..." nunca.
+const urlSegura = (u) => (/^https?:\/\//i.test(String(u || '').trim()) ? esc(String(u).trim()) : '');
 
 const S = {
   settings: null,
@@ -677,7 +679,7 @@ function getPosition(opts = {}) {
 
 // ---------- Saída = onde você está ----------
 // Mesma versão do sw.js: aparece em Ajustes para saber se o celular já pegou a nova.
-const APP_VERSION = 'v63';
+const APP_VERSION = 'v64';
 let hereMarker = null;
 let mascot = null; // Kravenox (um só, usado no planejamento e na viagem)
 let lastAddrAt = null;
@@ -867,6 +869,7 @@ $('#btnRoute').onclick = async () => {
     routeBtn('🛣️ Calculando a rota… (toque para cancelar)');
     const alts = await route([from, ...vias, dest], { foot: S.settings.walkTest });
     if (!alive()) return;
+    if (alts[0]?.footFallback) toast('⚠ O servidor de rota a pé não respondeu: esta rota é de CARRO, pode passar por rodovia.', 9000);
     // Seu caminho de sempre (de dia / de noite) entra como primeira opção.
     if (!vias.length && !S.settings.walkTest) {
       const pref = await Places.findRoutePref(from, dest).catch(() => null);
@@ -1180,7 +1183,7 @@ async function renderSavedTrips() {
   const list = await listTrips();
   const ul = $('#savedTrips');
   ul.innerHTML = list.length ? list.map((t) => `
-    <li data-id="${t.id}">
+    <li data-id="${esc(t.id)}">
       <div class="grow"><div class="title">${esc(t.name)}</div><div class="sub">${fmtDist(t.distance)} · ${fmtDur(t.duration)} · ${new Date(t.created).toLocaleDateString('pt-BR')}</div></div>
       <button class="btn" data-a="open">Abrir</button><button class="btn" data-a="back" title="Rota de volta">↩</button><button class="btn" data-a="del">🗑</button>
     </li>`).join('') : '<p class="hint">Nenhuma viagem salva ainda.</p>';
@@ -2099,11 +2102,11 @@ async function renderRadarList() {
   items = [...items].sort((a, b) => (b.lastSeen || b.created) - (a.lastSeen || a.created)).slice(0, 300);
   const ul = $('#radarList');
   ul.innerHTML = items.map((r) => `
-    <li data-id="${r.id}">
+    <li data-id="${esc(r.id)}">
       <div class="mk ${Radars.HAZARDS[r.kind] ? 'hazard' : 'radar'} ${Radars.isActive(r) ? '' : 'off'}">${Radars.HAZARDS[r.kind]?.icon || r.limit || '?'}</div>
       <div class="grow">
         <div class="title">${Radars.HAZARDS[r.kind] ? Radars.HAZARDS[r.kind].word : r.limit ? r.limit + ' km/h' : 'Limite não informado'} <span class="tag">${Radars.status(r)}</span></div>
-        <div class="sub">✅ ${r.confirmations} · ❌ ${r.denials} · ${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}${r.note ? ' · ' + esc(r.note) : ''}</div>
+        <div class="sub">✅ ${r.confirmations} · ❌ ${r.denials} · ${(+r.lat).toFixed(5)}, ${(+r.lon).toFixed(5)}${r.note ? ' · ' + esc(r.note) : ''}</div>
       </div>
       <button class="btn" data-a="map">🗺</button><button class="btn" data-a="edit">✏️</button><button class="btn" data-a="del">🗑</button>
     </li>`).join('') || '<p class="hint">Nenhum radar ainda. Marque com o botão vermelho “+ RADAR” enquanto dirige, ou prepare uma viagem para baixar os do mapa.</p>';
@@ -2201,7 +2204,7 @@ function renderTracks() {
   const ul = $('#trackList');
   const st = Music.state();
   ul.innerHTML = Music.tracks().map((t, i) => `
-    <li data-id="${t.id}" class="${st.track?.id === t.id && st.playing ? 'playing' : ''}">
+    <li data-id="${esc(t.id)}" class="${st.track?.id === t.id && st.playing ? 'playing' : ''}">
       <div class="grow" data-a="play"><div class="title">🎵 ${esc(t.name)}</div></div>
       <button class="btn" data-a="del">🗑</button>
     </li>`).join('') || '<p class="hint">Nenhuma música adicionada.</p>';
@@ -2212,7 +2215,8 @@ function renderTracks() {
   });
 }
 $('#musicFiles').onchange = async (e) => {
-  await Music.addFiles([...e.target.files]);
+  const imp = await Music.addFiles([...e.target.files]).catch(() => ({ added: 0, failed: 1 }));
+  if (imp.failed) toast(`⚠ ${imp.failed} música(s) não couberam/não entraram.`, 6000);
   e.target.value = '';
   renderTracks();
   toast(`🎵 ${Music.tracks().length} músicas na trilha.`);
@@ -2248,7 +2252,7 @@ function renderSettings() {
   $('#sVoiceRate').value = s.voiceRate || 1.05;
   $('#sRateVal').textContent = `${Number($('#sVoiceRate').value).toFixed(2).replace('.', ',')}×`;
   $('#sAskStop').checked = s.askStopReason;
-  $('#sAlert').value = s.alertDist.join(', ');
+  $('#sAlert').value = (Array.isArray(s.alertDist) && s.alertDist.length ? s.alertDist : [1000, 500, 200]).join(', ');
   $('#sFatigue').value = s.fatigueMin;
   $('#sFuelGap').value = s.fuelGapKm;
   $('#sPoiRadius').value = s.poiRadius;
@@ -2269,6 +2273,16 @@ $('#btnTestTomtom').onclick = async () => {
   } catch (e) {
     info.textContent = /40[13]/.test(e.message) ? '❌ A TomTom recusou a chave. Confira se copiou inteira (sem espaços).' : '⚠ Não consegui falar com a TomTom agora (internet?). Tente de novo.';
   }
+};
+$('#btnUpdateApp').onclick = async () => {
+  if (S.nav) return toast('🚗 Em viagem não atualizo. Encerre a navegação primeiro.', 5000);
+  if (!('serviceWorker' in navigator)) return toast('Este navegador não guarda o app offline.', 4000);
+  toast('🔎 Procurando versão nova…', 3000);
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    await reg?.update();
+    setTimeout(() => toast('Se havia versão nova, ela já baixou: feche e abra o app. Se não, você já está na mais nova (' + APP_VERSION + ').', 7000), 2500);
+  } catch { toast('⚠ Não consegui verificar agora (internet?).', 5000); }
 };
 $('#btnSaveSettings').onclick = async () => {
   const s = S.settings;
@@ -2309,12 +2323,15 @@ $('#btnSaveSettings').onclick = async () => {
 // ================= Planejar viagem (roteiro) =================
 let tpInit = false;
 function initTripForm() {
-  if (tpInit) return;
+  const atual = $('#tpDepart').value ? new Date($('#tpDepart').value) : null;
+  if (tpInit && atual && atual > new Date()) return; // saída ainda no futuro: mantém
+  const primeira = !tpInit;
   tpInit = true;
   const d = new Date(Date.now() + 30 * 60000);
   d.setMinutes(Math.ceil(d.getMinutes() / 15) * 15, 0, 0);
   const pad = (n) => String(n).padStart(2, '0');
   $('#tpDepart').value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (!primeira) return;
   const pr = { ...DEFAULT_PREFS, ...(S.settings.tripPrefs || {}) };
   $('#tpMaxH').value = pr.maxDriveH;
   $('#tpFuelType').value = pr.fuelType || 'gasolina';
@@ -2336,7 +2353,7 @@ $('#tpAddStop').onclick = () => {
 // Trocou o combustível: sugere o preço dele. Qualquer mudança no carro já
 // vale para a aba Rota (gasto provável de cada viagem).
 $('#tpFuelType').onchange = () => { $('#tpFuel').value = FUEL[$('#tpFuelType').value].price.toFixed(2); saveCarPrefs(); };
-for (const sel of ['#tpKmL', '#tpFuel', '#tpToll']) $(sel).addEventListener('change', () => saveCarPrefs());
+for (const sel of ['#tpKmL', '#tpFuel', '#tpToll', '#tpMaxH', '#tpNextHour']) $(sel).addEventListener('change', () => saveCarPrefs());
 function saveCarPrefs() {
   S.settings.tripPrefs = { ...(S.settings.tripPrefs || {}), ...tpPrefs() };
   saveSettings(S.settings);
@@ -2546,7 +2563,7 @@ function renderGuideIn(trip, box) {
         <span class="sub">${T.label} · ~${it.min} min · ${walk}</span>
         ${it.about ? `<span class="sub about">${esc(it.about)}</span>` : ''}
         ${it.hours ? `<span class="sub">⏰ ${esc(hoursPt(it.hours))}${closedOn(it.hours, it.at) ? ' · <b class="closed">⚠ fechado neste dia</b>' : ''}</span>` : ''}
-        <span class="sub"><a href="${it.site ? esc(it.site) : mapsLink(it.lat, it.lon)}" target="_blank" rel="noopener">ver</a> · <a href="#" data-gsave="${i}">⭐ salvar em Lugares</a></span></li>`;
+        <span class="sub"><a href="${urlSegura(it.site) || mapsLink(it.lat, it.lon)}" target="_blank" rel="noopener">ver</a> · <a href="#" data-gsave="${i}">⭐ salvar em Lugares</a></span></li>`;
     }).join('')}</ul>
     ${g.more?.length ? `<p class="sub"><b>Também vale</b> (outro dia ou se sobrar tempo): ${g.more.map((it) => `<a href="${mapsLink(it.lat, it.lon)}" target="_blank" rel="noopener">${esc(it.name)}</a>${it.closed ? ' <span class="closed">(fechado neste dia)</span>' : ''}`).join(' · ')}</p>` : ''}
     <p class="hint">Horários de funcionamento mudam: confira antes de ir. Muitos museus fecham às segundas.</p>
@@ -2583,7 +2600,7 @@ function renderFoodIn(trip, box) {
       <li><b>${esc(r.name)}</b>
         <span class="sub">${r.kind}${r.cuisine ? ' · ' + r.cuisine : ''} · ${fmtDist(r.d)} do destino</span>
         ${r.hours ? `<span class="sub">⏰ ${esc(hoursPt(r.hours))}</span>` : ''}
-        <span class="sub"><a href="${google(r.name + ' ' + cityName)}" target="_blank" rel="noopener">ver avaliações</a>${r.site ? ` · <a href="${esc(r.site)}" target="_blank" rel="noopener">site</a>` : ''} · <a href="#" data-fsave="${i}">⭐ salvar</a></span></li>`).join('')}</ul>`
+        <span class="sub"><a href="${google(r.name + ' ' + cityName)}" target="_blank" rel="noopener">ver avaliações</a>${urlSegura(r.site) ? ` · <a href="${urlSegura(r.site)}" target="_blank" rel="noopener">site</a>` : ''} · <a href="#" data-fsave="${i}">⭐ salvar</a></span></li>`).join('')}</ul>`
     : '<p class="hint">O mapa não tem restaurantes cadastrados perto do destino.</p>';
   box.innerHTML = `<h4>🍽️ Onde comer${cityName ? ' em ' + esc(cityName) : ''}</h4>${typical}${list}
     <p class="hint">Até 10 lugares, os mais conhecidos no mapa primeiro (redes de fast food ficam de fora). Veja as avaliações antes de ir. · <a href="#" id="foodOff">${S.settings.foodGuide ? 'não buscar mais sozinho' : ''}</a></p>`;
@@ -2673,7 +2690,7 @@ async function showHotels(trip, di) {
     box.innerHTML = (list.length ? `<ul class="list">${list.map((h) => `
       <li><div class="grow"><div class="title">${esc(h.name)}${h.stars ? ' ' + '★'.repeat(Math.min(5, h.stars)) : ''}</div>
       <div class="sub">${h.kind} · ${fmtDist(h.d)}${h.phone ? ` · <a href="tel:${esc(h.phone)}">${esc(h.phone)}</a>` : ''}</div></div>
-      <a class="btn" target="_blank" rel="noopener" href="${h.site ? esc(h.site) : mapsLink(h.lat, h.lon)}">ver</a></li>`).join('')}</ul>`
+      <a class="btn" target="_blank" rel="noopener" href="${urlSegura(h.site) || mapsLink(h.lat, h.lon)}">ver</a></li>`).join('')}</ul>`
       : '<p class="hint">O mapa não tem hospedagens cadastradas aqui. Veja nos sites:</p>') + links;
   } catch {
     box.innerHTML = '<p class="hint">Sem internet para buscar agora. Veja nos sites:</p>' + links;
@@ -2701,7 +2718,7 @@ async function renderQuick() {
   ];
   const box = $('#quickPlaces');
   box.innerHTML = '<button class="btn search" data-i="search">🔍 Para onde?</button>' +
-    items.map((p, i) => `<button class="btn ${p.unset ? 'unset' : ''}" data-i="${i}">${p.icon} ${esc(p.name)}${p.unset ? ' +' : ''}</button>`).join('') +
+    items.map((p, i) => `<button class="btn ${p.unset ? 'unset' : ''}" data-i="${i}">${esc(p.icon)} ${esc(p.name)}${p.unset ? ' +' : ''}</button>`).join('') +
     '<button class="btn unset" data-i="new">＋ Novo</button><button class="btn unset" data-i="edit">✏️ Editar</button>';
   for (const b of box.querySelectorAll('button')) {
     // Tocar e segurar num atalho abre a edição (trocar endereço, apagar).
@@ -2802,15 +2819,22 @@ async function stopShare() {
   renderShare();
 }
 function onFriend(p) {
+  if (p.gone) { // fechou o app: some do mapa
+    friendMarkers.get(p.id)?.remove();
+    friendMarkers.delete(p.id);
+    friendInfo.delete(p.id);
+    renderShare();
+    return;
+  }
   const first = !friendInfo.has(p.id);
   const info = friendInfo.get(p.id) || {};
   info.p = p;
   friendInfo.set(p.id, info);
   let m = friendMarkers.get(p.id);
-  const html = `<div class="friend-mk upright"><span>${p.walk ? '🚶' : '🚗'}</span><b>${esc(p.name)}</b></div>`;
+  const html = `<div class="friend-mk upright${p.stale ? ' stale' : ''}"><span>${p.walk ? '🚶' : '🚗'}</span><b>${esc(p.name)}</b></div>`;
   if (!m) { m = L.marker([p.lat, p.lon], { icon: L.divIcon({ html, className: '', iconSize: [90, 30], iconAnchor: [14, 15] }), zIndexOffset: 900 }).addTo(map); friendMarkers.set(p.id, m); }
-  else m.setLatLng([p.lat, p.lon]);
-  if (first) toast(`👥 ${p.name} apareceu no mapa.`, 4000);
+  else { m.setLatLng([p.lat, p.lon]); m.setIcon(L.divIcon({ html, className: '', iconSize: [90, 30], iconAnchor: [14, 15] })); }
+  if (first && !p.stale) toast(`👥 ${p.name} apareceu no mapa.`, 4000);
   updateFriendInfo();
 }
 // Distância em linha reta (na hora) e pelo caminho, a pé ou de carro (a cada ~45 s).
@@ -2821,7 +2845,7 @@ async function updateFriendInfo() {
     if (me) {
       info.km = Math.hypot((p.lat - me.lat) * 111.32, (p.lon - me.lon) * 111.32 * Math.cos((me.lat * Math.PI) / 180));
       // Chegando perto: avisa uma vez.
-      if (info.km < 0.15 && !info.near) { info.near = true; Voice.speak(`${p.name} está bem perto, a menos de 150 metros.`); }
+      if (info.km < 0.15 && !info.near && !p.stale) { info.near = true; Voice.speak(`${p.name} está bem perto, a menos de 150 metros.`); }
       if (info.km > 0.4) info.near = false;
       if (navigator.onLine && (!info.roadAt || Date.now() - info.roadAt > 45000) && info.km > 0.05) {
         info.roadAt = Date.now();
@@ -2839,7 +2863,7 @@ function friendLine(info) {
   const dist = info.road ? info.road.km : info.km;
   const fmt = (k) => (k == null ? '?' : k < 1 ? `${Math.round(k * 1000)} m` : `${k.toFixed(1).replace('.', ',')} km`);
   const time = info.road ? ` · ~${fmtDur(info.road.sec)} ${info.road.walk ? 'a pé' : 'de carro'}` : '';
-  return `${fmt(dist)}${time}${ago >= 2 ? ` · visto há ${ago} min` : ''}`;
+  return `${fmt(dist)}${time}${ago >= 1 ? ` · visto há ${ago} min` : ''}`;
 }
 function renderShare() {
   const cfg = S.settings.share || {};
@@ -2849,7 +2873,7 @@ function renderShare() {
   if (!$('#shName').value) $('#shName').value = cfg.name || '';
   if (on) {
     $('#shCode').textContent = cfg.code;
-    $('#shFriends').innerHTML = friendInfo.size ? [...friendInfo.values()].map((i) => `<li><div class="grow"><div class="title">${i.p.walk ? '🚶' : '🚗'} ${esc(i.p.name)}</div><div class="sub">${friendLine(i)}</div></div><button class="btn" data-id="${i.p.id}">🗺</button></li>`).join('') : '<p class="hint">Esperando o amigo entrar com o código…</p>';
+    $('#shFriends').innerHTML = friendInfo.size ? [...friendInfo.values()].map((i) => `<li><div class="grow"><div class="title">${i.p.walk ? '🚶' : '🚗'} ${esc(i.p.name)}</div><div class="sub">${friendLine(i)}</div></div><button class="btn" data-id="${esc(i.p.id)}">🗺</button></li>`).join('') : '<p class="hint">Esperando o amigo entrar com o código…</p>';
     for (const b of $('#shFriends').querySelectorAll('button')) b.onclick = () => { const i = friendInfo.get(b.dataset.id); show('v-plan'); map.setView([i.p.lat, i.p.lon], 16); };
   }
 }
@@ -2860,8 +2884,8 @@ $('#shCreate').onclick = async () => {
 };
 $('#shJoin').onclick = async () => {
   const c = cleanCode($('#shJoinCode').value);
-  if (c.length !== 8) return toast('Digite o código completo (ex.: KRAV-7G2Q-9XPL).', 3500);
-  await startShare(`KRAV-${c.slice(0, 4)}-${c.slice(4)}`);
+  if (c.length !== 8 && c.length !== 12) return toast('Digite o código completo (ex.: KRAV-7G2Q-9XPL).', 3500);
+  await startShare(c.length === 12 ? `KRAV-${c.slice(0, 4)}-${c.slice(4, 8)}-${c.slice(8)}` : `KRAV-${c.slice(0, 4)}-${c.slice(4)}`);
   toast('👥 Entrou no grupo. Assim que o amigo mandar a posição, ele aparece no mapa.', 4500);
 };
 function inviteShare() {
@@ -2960,7 +2984,7 @@ async function renderPlaces() {
   ].sort((a, b) => ({ home: 0, work: 1 }[a.kind] ?? 2) - ({ home: 0, work: 1 }[b.kind] ?? 2));
   fl.innerHTML = rows.map((p, i) => `
     <li data-i="${i}">
-      <div class="place-icon">${p.icon}</div>
+      <div class="place-icon">${esc(p.icon)}</div>
       <div class="grow"><div class="title">${esc(p.name)}</div><div class="sub">${p.unset ? 'Toque em ✏️ para definir' : esc(p.label || `${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}`)}</div></div>
       ${p.unset ? '' : '<button class="btn" data-a="go">🏁</button>'}<button class="btn" data-a="edit">✏️</button>
     </li>`).join('');
@@ -3425,7 +3449,7 @@ ${d.track.map(([lat, lon]) => `<trkpt lat="${lat}" lon="${lon}"/>`).join('\n')}
   download(`viagem-${new Date(d.start).toISOString().slice(0, 10)}.gpx`, gpx, 'application/gpx+xml');
 }
 
-const BACKUP_KEYS = ['settings', 'radars', 'places', 'recents', 'drives', 'cities', 'cityQueue', 'trips', 'routePrefs', 'tollPrices', 'carImage'];
+const BACKUP_KEYS = ['settings', 'radars', 'places', 'recents', 'drives', 'cities', 'cityQueue', 'trips', 'routePrefs', 'tollPrices', 'tollPay', 'carImage'];
 async function collectBackup() {
   const data = {};
   for (const k of BACKUP_KEYS) data[k] = await kv.get(k);
@@ -3434,9 +3458,26 @@ async function collectBackup() {
   return { app: 'seu-caminho-seguro', kind: 'backup', version: 1, created: new Date().toISOString(), data };
 }
 async function restoreBackup(b) {
-  if (b.kind !== 'backup' || !b.data) throw new Error('não é um backup deste app');
+  if (b.kind !== 'backup' || !b.data || typeof b.data !== 'object') throw new Error('não é um backup deste app');
+  // Só chaves conhecidas, com formato conferido ANTES de gravar qualquer
+  // coisa: arquivo quebrado não deixa o app meio restaurado.
+  const LISTAS = ['radars', 'places', 'recents', 'drives', 'cities', 'cityQueue', 'trips', 'routePrefs'];
+  const entradas = Object.entries(b.data).filter(([k]) =>
+    BACKUP_KEYS.includes(k) || /^trip:.+/.test(k) || /^drive:.+/.test(k));
+  for (const [k, v] of entradas) {
+    if (v == null) continue;
+    if (LISTAS.includes(k) && !Array.isArray(v)) throw new Error(`backup com "${k}" em formato errado`);
+    if (k === 'settings' && (typeof v !== 'object' || Array.isArray(v))) throw new Error('backup com ajustes em formato errado');
+  }
   if (!confirm(`Trazer os dados de ${new Date(b.created).toLocaleString('pt-BR')}? Os dados atuais deste aparelho serão substituídos.`)) return false;
-  for (const [k, v] of Object.entries(b.data)) if (v != null) await kv.set(k, v);
+  // Substitui de verdade: o que não veio no backup some (como o aviso promete).
+  for (const k of BACKUP_KEYS) {
+    if (b.data[k] != null) await kv.set(k, b.data[k]);
+    else await kv.del(k);
+  }
+  for (const [k, v] of entradas) {
+    if ((k.startsWith('trip:') || k.startsWith('drive:')) && v != null) await kv.set(k, v);
+  }
   toast('✅ Dados restaurados. Reabrindo…', 2500);
   setTimeout(() => location.reload(), 1500);
   return true;
@@ -3518,7 +3559,10 @@ const standalone = () => window.navigator.standalone === true || matchMedia('(di
 async function checkOffline() {
   const el = $('#offlineStatus');
   if (!('serviceWorker' in navigator) || !('caches' in window)) return;
-  const ready = await caches.match('__pronto__').catch(() => null);
+  // Marca só vale se for DESTA versão (a antiga não prova a nova guardada).
+  const cacheAtual = await caches.open('app-' + APP_VERSION).catch(() => null);
+  const marca = cacheAtual ? await cacheAtual.match('__pronto__').catch(() => null) : null;
+  const ready = marca && (await marca.text().catch(() => '')) === APP_VERSION;
   el.hidden = false;
   el.textContent = ready ? '✓ pronto para usar sem internet' : '⏳ guardando o app no celular…';
   el.classList.toggle('ok', !!ready);
@@ -3709,6 +3753,30 @@ $('#tipNo').onclick = tipDone;
 
 // ================= Início =================
 async function init() {
+  // Service worker primeiro e independente: mesmo se algo falhar na
+  // abertura, o offline/atualização continuam registrados.
+  if ('serviceWorker' in navigator) {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').then((reg) => {
+      reg.update().catch(() => {});
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && !S.nav) reg.update().catch(() => {});
+      });
+    }).catch(() => {});
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController) toast('✨ Nova versão instalada. Feche e abra o app para usar (fora de uma viagem).', 10000);
+    });
+  }
+  try {
+    await initApp();
+  } catch (e) {
+    console.error(e);
+    if (!S.settings) S.settings = { ...{}, alertDist: [1000, 500, 200] };
+    toast('⚠ Algo falhou ao abrir (' + (e.message || e) + '). Seus dados continuam guardados; feche e abra o app de novo.', 12000);
+  }
+}
+
+async function initApp() {
   S.settings = await getSettings();
   // Quem já usava o app antes desta versão (o dono) continua com o Kravenox e
   // o Nat King Cole; quem instala agora começa neutro e personaliza.
@@ -3725,6 +3793,21 @@ async function init() {
     S.settings.walkTest = false;
     await saveSettings(S.settings);
     setTimeout(() => toast('🚗 Voltei para o modo carro (o modo a pé estava ligado desde a última caminhada).', 6000), 1500);
+  }
+  // Rascunho da rota: o que você digitou volta se o app fechar no meio.
+  if (S.settings.routeDraft) {
+    if (!$('#from').value) $('#from').value = S.settings.routeDraft.from || '';
+    if (!$('#to').value) $('#to').value = S.settings.routeDraft.to || '';
+  }
+  let draftTimer = null;
+  for (const sel of ['#from', '#to']) {
+    $(sel).addEventListener('input', () => {
+      clearTimeout(draftTimer);
+      draftTimer = setTimeout(() => {
+        S.settings.routeDraft = { from: $('#from').value, to: $('#to').value };
+        saveSettings(S.settings).catch(() => {});
+      }, 800);
+    });
   }
   showPersonalizeTip();
   showInstallCard();
@@ -3763,13 +3846,6 @@ async function init() {
         if (!Music.state().playing && !$('#v-intro').hidden) Music.play();
       }, { once: true });
     }
-  }
-  if ('serviceWorker' in navigator) {
-    const hadController = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.register('sw.js').catch(() => {});
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (hadController) toast('✨ Nova versão instalada. Feche e abra o app para usar (fora de uma viagem).', 10000);
-    });
   }
 }
 

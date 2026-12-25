@@ -8,9 +8,37 @@ const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
 export async function fetchT(url, opts = {}, ms = 20000) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), ms);
+  // Cancelamento de quem chamou (digitação nova) também para a busca velha.
+  if (opts.signal) {
+    if (opts.signal.aborted) ctl.abort();
+    else opts.signal.addEventListener('abort', () => ctl.abort(), { once: true });
+  }
   try {
     return await fetch(url, { ...opts, signal: ctl.signal });
   } catch (e) {
+    if (opts.signal?.aborted) throw e;
+    if (e.name === 'AbortError') throw new Error('o servidor demorou demais para responder (internet fraca?). Tente de novo.');
+    throw new Error('sem conexão com a internet. Tente de novo quando tiver sinal.');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Igual ao fetchT, mas o limite de tempo cobre também a leitura do corpo:
+// servidor que manda o cabeçalho e trava no meio não deixa o app calculando.
+export async function fetchJson(url, opts = {}, ms = 20000) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  if (opts.signal) {
+    if (opts.signal.aborted) ctl.abort();
+    else opts.signal.addEventListener('abort', () => ctl.abort(), { once: true });
+  }
+  try {
+    const res = await fetch(url, { ...opts, signal: ctl.signal });
+    const data = res.ok ? await res.json() : null;
+    return { res, data };
+  } catch (e) {
+    if (opts.signal?.aborted) throw e;
     if (e.name === 'AbortError') throw new Error('o servidor demorou demais para responder (internet fraca?). Tente de novo.');
     throw new Error('sem conexão com a internet. Tente de novo quando tiver sinal.');
   } finally {
@@ -30,8 +58,13 @@ export function parseCoords(text) {
   if (!m) m = t.match(/[?&](?:q|query|ll|daddr|destination)=(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/i);
   if (!m) m = t.match(/ll=(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/i); // links do Waze
   if (!m) return null;
-  const lat = parseFloat(m[1]), lon = parseFloat(m[2]);
+  let lat = parseFloat(m[1]), lon = parseFloat(m[2]);
   if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  const noBrasil = (la, lo) => la > -35 && la < 7 && lo > -75 && lo < -28;
+  // Esqueceu o sinal de menos? "23.62, 45.40" é no Brasil, não na Ásia.
+  if (!noBrasil(lat, lon) && noBrasil(-Math.abs(lat), -Math.abs(lon))) {
+    lat = -Math.abs(lat); lon = -Math.abs(lon);
+  }
   return { lat, lon, label: `${lat.toFixed(5)}, ${lon.toFixed(5)}` };
 }
 
@@ -48,7 +81,8 @@ async function nominatim(text, near) {
   const url = `${NOMINATIM}?format=jsonv2&limit=8&countrycodes=br&accept-language=pt-BR${box}&q=${encodeURIComponent(text)}`;
   const res = await fetchT(url, {}, 15000);
   if (!res.ok) throw new Error('Falha na busca de endereço (' + res.status + ')');
-  return (await res.json()).map((d) => ({ lat: +d.lat, lon: +d.lon, label: d.display_name }));
+  return (await res.json()).map((d) => ({ lat: +d.lat, lon: +d.lon, label: d.display_name }))
+    .filter((r) => isFinite(r.lat) && isFinite(r.lon));
 }
 
 // Photon (OpenStreetMap, komoot): melhor para "UPA Caraguatatuba", "posto X em Y".
@@ -63,6 +97,7 @@ export async function photon(text, near, { area = 0, ms = 12000, global = false,
   const res = await fetchT(`https://photon.komoot.io/api/?limit=${limit}${bias}${box}${tags}&q=${encodeURIComponent(text)}`, {}, ms);
   if (!res.ok) throw new Error('photon ' + res.status);
   return ((await res.json()).features || [])
+    .filter((f) => f.geometry?.coordinates?.length >= 2 && isFinite(f.geometry.coordinates[0]) && isFinite(f.geometry.coordinates[1]))
     .filter((f) => !f.properties.countrycode || f.properties.countrycode === 'BR')
     .map((f) => {
       const p = f.properties;
@@ -99,8 +134,8 @@ export async function tomtom(text, near, key, { ms = 8000, limit = 10, global = 
     }
     const label = [name, street !== name ? street : '', a.municipalitySubdivision !== name ? a.municipalitySubdivision : '', a.municipality !== name ? a.municipality : '', a.countrySubdivision]
       .filter(Boolean).filter((v, i, arr) => arr.indexOf(v) === i).join(', ');
-    return { lat: r.position.lat, lon: r.position.lon, label: label || 'Lugar', cls, tt: true };
-  }).filter((r) => r.lat != null);
+    return { lat: r.position?.lat, lon: r.position?.lon, label: label || 'Lugar', cls, tt: true };
+  }).filter((r) => isFinite(r.lat) && isFinite(r.lon));
 }
 
 // Que tipo de lugar é: cidade, rua, ponto turístico/igreja famoso, comércio ou endereço.
@@ -220,20 +255,30 @@ export async function route(points, { foot = false, silentVias = false } = {}) {
   const coords = points.map((p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
   const alt = points.length === 2 ? 'true' : 'false';
   const qs = `${coords}?overview=full&geometries=geojson&steps=true&alternatives=${alt}`;
-  let res;
+  let res = null, footFallback = false;
   if (foot) {
     try {
       res = await fetchT(OSRM_FOOT + qs, {}, 20000);
       if (!res.ok) res = null;
     } catch {
-      res = null; // cai para a rota de carro
+      res = null;
     }
+    if (!res) footFallback = true; // caiu para rota de carro: avisar, não calar
   }
-  if (!res) res = await fetchT(OSRM + qs, {}, 25000);
+  if (!res) {
+    try {
+      res = await fetchT(OSRM + qs, {}, 25000);
+      if (!res.ok) res = null;
+    } catch { res = null; }
+  }
+  if (!res) {
+    // Servidor reserva (OpenStreetMap Alemanha) se o principal cair.
+    res = await fetchT('https://routing.openstreetmap.de/routed-car/route/v1/driving/' + qs, {}, 25000);
+  }
   if (!res.ok) throw new Error('Falha ao calcular rota (' + res.status + ')');
   const data = await res.json();
   if (data.code !== 'Ok') throw new Error('Rota não encontrada: ' + (data.message || data.code));
-  return data.routes.map((r) => buildRoute(r, silentVias));
+  return data.routes.map((r) => ({ ...buildRoute(r, silentVias), ...(footFallback ? { footFallback: true } : {}) }));
 }
 
 function buildRoute(r, silentVias = false) {

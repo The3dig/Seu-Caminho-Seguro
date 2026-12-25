@@ -24,7 +24,10 @@ export async function init(id) {
   tok = (await kv.get('spotifyToken')) || null;
   // Voltando da tela de autorização do Spotify?
   const q = new URLSearchParams(location.search);
-  if (q.get('state') !== 'spotify') return null;
+  const stateSalvo = localStorage.getItem('spotifyState');
+  if (!q.get('code') && !q.get('error')) return null;
+  if (stateSalvo && q.get('state') !== stateSalvo) return { error: 'Resposta do Spotify não confere. Tente conectar de novo.' };
+  localStorage.removeItem('spotifyState');
   history.replaceState(null, '', redirectUri());
   if (q.get('error')) return { error: q.get('error') === 'access_denied' ? 'Autorização negada.' : q.get('error') };
   const verifier = localStorage.getItem('spotifyVerifier');
@@ -47,9 +50,11 @@ export async function login() {
   const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
   const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
   localStorage.setItem('spotifyVerifier', verifier);
+  const state = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  localStorage.setItem('spotifyState', state);
   const p = new URLSearchParams({
     client_id: clientId, response_type: 'code', redirect_uri: redirectUri(), scope: SCOPES,
-    code_challenge_method: 'S256', code_challenge: challenge, state: 'spotify',
+    code_challenge_method: 'S256', code_challenge: challenge, state,
   });
   location.href = `${AUTH}?${p}`;
 }
@@ -75,15 +80,19 @@ async function tokenRequest(params) {
   await kv.set('spotifyToken', tok);
 }
 
+let refreshing = null;
 async function accessToken() {
   if (!tok?.refresh) throw new Error('Spotify não conectado.');
   if (Date.now() > tok.expires) {
-    try {
-      await tokenRequest({ grant_type: 'refresh_token', refresh_token: tok.refresh });
-    } catch (e) {
-      if (/invalid_grant|revoked/i.test(e.message)) await logout();
-      throw e;
-    }
+    // Uma renovação só, mesmo com várias chamadas ao mesmo tempo (senão uma
+    // invalida o token da outra e desloga).
+    refreshing ??= tokenRequest({ grant_type: 'refresh_token', refresh_token: tok.refresh })
+      .catch(async (e) => {
+        if (/invalid_grant|revoked/i.test(e.message)) await logout();
+        throw e;
+      })
+      .finally(() => { refreshing = null; });
+    await refreshing;
   }
   return tok.access;
 }
@@ -104,8 +113,9 @@ async function api(path, { method = 'GET', body, query } = {}) {
   if (!res.ok) {
     const reason = data?.error?.reason || '';
     let msg = data?.error?.message || `Erro ${res.status}`;
-    if (reason === 'PREMIUM_REQUIRED' || res.status === 403) msg = 'O Spotify só deixa outros apps controlarem a música em contas Premium.';
-    if (reason === 'NO_ACTIVE_DEVICE' || res.status === 404) msg = 'Nenhum Spotify aberto. Abra o app do Spotify e volte.';
+    if (reason === 'PREMIUM_REQUIRED') msg = 'O Spotify só deixa outros apps controlarem a música em contas Premium.';
+    if (reason === 'NO_ACTIVE_DEVICE') msg = 'Nenhum Spotify aberto. Abra o app do Spotify e volte.';
+    if (res.status === 429) msg = 'O Spotify pediu uma pausa (muitos pedidos). Tente daqui a pouco.';
     throw new SpotifyError(msg, reason, res.status);
   }
   return data;

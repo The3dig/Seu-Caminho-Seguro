@@ -18,7 +18,9 @@ export function state() {
 }
 
 export async function load() {
-  list = (await store.all()).sort((a, b) => (a.order ?? a.added) - (b.order ?? b.added));
+  // Só os nomes: o áudio de cada faixa é buscado na hora de tocar, para não
+  // carregar todos os MP3 na memória ao abrir o app.
+  list = (await store.meta()).sort((a, b) => (a.order ?? a.added) - (b.order ?? b.added));
   emit();
   return list;
 }
@@ -26,12 +28,19 @@ export async function load() {
 export function tracks() { return list; }
 
 export async function addFiles(files) {
-  let n = list.length;
+  let n = list.length, added = 0, failed = 0;
+  const jaTem = new Set(list.map((t) => `${t.name}|${t.size || ''}`));
   for (const f of files) {
     if (!f.type.startsWith('audio/') && !/\.(mp3|m4a|aac|ogg|wav|flac)$/i.test(f.name)) continue;
-    await store.put({ id: uid(), name: f.name.replace(/\.[^.]+$/, ''), blob: f, added: Date.now(), order: n++ });
+    const name = f.name.replace(/\.[^.]+$/, '');
+    if (jaTem.has(`${name}|${f.size}`)) continue; // mesmo arquivo de novo: não duplica
+    try {
+      await store.put({ id: uid(), name, size: f.size, blob: f, added: Date.now(), order: n++ });
+      added++;
+    } catch { failed++; } // uma faixa que falha não para as outras
   }
-  return load();
+  await load();
+  return { added, failed };
 }
 
 export async function removeTrack(id) {
@@ -42,12 +51,14 @@ export async function removeTrack(id) {
   emit();
 }
 
-function setSrc() {
+async function setSrc() {
   const t = list[idx];
   if (!t) return false;
   if (audio.dataset.id !== t.id) {
+    const full = t.blob ? t : await store.get(t.id).catch(() => null);
+    if (!full?.blob) return false;
     if (audio.src) URL.revokeObjectURL(audio.src);
-    audio.src = URL.createObjectURL(t.blob);
+    audio.src = URL.createObjectURL(full.blob);
     audio.dataset.id = t.id;
   }
   return true;
@@ -55,7 +66,7 @@ function setSrc() {
 
 export async function play(i) {
   if (i != null) idx = i;
-  if (!setSrc()) return false;
+  if (!(await setSrc())) return false;
   try { await audio.play(); } catch { return false; }
   emit();
   updateMediaSession();
