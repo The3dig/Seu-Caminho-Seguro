@@ -10,7 +10,7 @@ Você vai continuar o **Seu Caminho Seguro**, um app de navegação no estilo Wa
 
 - **App (link para abrir e instalar):** https://the3dig.github.io/Seu-Caminho-Seguro/
 - **Código:** repositório GitHub `The3dig/Seu-Caminho-Seguro`, branch `claude/waze-style-radar-app-o58jyf`. Todo o trabalho está nessa branch; a `main` só tem o commit inicial.
-- **Versão atual:** v62. A versão fica em `APP_VERSION` (js/app.js) e `VERSION` (sw.js); suba as duas juntas a cada mudança, senão o celular não pega a versão nova.
+- **Versão atual:** v63. A versão fica em `APP_VERSION` (js/app.js) e `VERSION` (sw.js); suba as duas juntas a cada mudança, senão o celular não pega a versão nova.
 - O livro e o jogo do Kravenox ficam em outro repositório (`kravenox`). O livro é a fonte da verdade da história do personagem.
 
 ## Regras que eu defini
@@ -77,5 +77,5 @@ A lista completa está na tabela do README. Resumo:
 ## Cuidados
 
 - O ambiente da nuvem não acessa os serviços reais. Os testes usam dados simulados, e a prova de verdade é no meu iPhone.
-- Os scripts de teste do Playwright não estão no repositório (ficavam numa pasta temporária); recrie quando precisar.
+- Os scripts de teste do Playwright antigos se perderam (ficavam numa pasta temporária). Desde a v63 há testes em `testes/testes.mjs` (`node --test testes/testes.mjs`, dados simulados): versão app/service worker juntas, arquivos offline existem, CSV de radares ida-e-volta sem perder tipo/nota, importação iGO e conferência de coordenadas. Amplie quando mexer em navegação/voz (aí sim vale Playwright).
 - Não abra pull request sem eu pedir. Faça commit e push na branch acima.

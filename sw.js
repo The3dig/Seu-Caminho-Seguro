@@ -1,5 +1,5 @@
 // Service worker: deixa o app funcionando sem internet.
-const VERSION = 'v62';
+const VERSION = 'v63';
 const APP = 'app-' + VERSION;
 const TILES = 'tiles';
 const MAX_TILES = 20000; // inclui o mapa baixado ao longo das rotas
@@ -14,12 +14,20 @@ const SHELL = [
   'lib/leaflet/leaflet.css', 'lib/leaflet/leaflet.js',
 ];
 
+// Sem estes o app não abre offline; os outros (ícones do Kravenox, por
+// exemplo) podem faltar sem derrubar o "pronto para usar sem internet".
+const ESSENCIAL = new Set(['./', 'index.html', 'css/style.css', 'js/app.js',
+  'lib/leaflet/leaflet.css', 'lib/leaflet/leaflet.js']);
+
 self.addEventListener('install', (e) => {
-  // Guarda o app inteiro e deixa uma marca "pronto" (o app mostra
-  // "✓ pronto para usar sem internet" quando ela existe).
+  // Guarda o app arquivo por arquivo: um arquivo falhar (sinal fraco, um
+  // ícone que sumiu) não pode derrubar a instalação offline inteira.
+  // Deixa uma marca "pronto" (o app mostra "✓ pronto para usar sem
+  // internet" quando ela existe) só se o essencial guardou.
   e.waitUntil(caches.open(APP).then(async (c) => {
-    await c.addAll(SHELL);
-    await c.put('__pronto__', new Response(VERSION));
+    const resultados = await Promise.allSettled(SHELL.map((a) => c.add(a)));
+    const essencialOk = SHELL.every((a, i) => !ESSENCIAL.has(a) || resultados[i].status === 'fulfilled');
+    if (essencialOk) await c.put('__pronto__', new Response(VERSION));
   }).then(() => self.skipWaiting()));
 });
 

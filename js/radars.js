@@ -128,8 +128,16 @@ export function exportJSON(list) {
 }
 
 export function exportCSV(list) {
-  const rows = ['lat,lon,limite,sentido,confirmacoes,negacoes,origem'];
-  for (const r of list) rows.push([r.lat, r.lon, r.limit ?? '', r.heading ?? '', r.confirmations, r.denials, r.source].join(','));
+  // tipo e nota vão junto: sem eles, lombada/buraco voltavam como radar comum.
+  const campo = (v) => {
+    const s = String(v ?? '').replace(/\s*\n\s*/g, ' ');
+    return /[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const rows = ['lat,lon,limite,sentido,confirmacoes,negacoes,origem,tipo,nota'];
+  for (const r of list) {
+    rows.push([r.lat, r.lon, r.limit ?? '', r.heading ?? '', r.confirmations, r.denials,
+      campo(r.source), campo(r.kind || ''), campo(r.note || '')].join(','));
+  }
   return rows.join('\n');
 }
 
@@ -214,13 +222,16 @@ async function unzip(buf) {
 
 const okBR = (r) => isFinite(r.lat) && isFinite(r.lon) && r.lat > -35 && r.lat < 7 && r.lon > -75 && r.lon < -28;
 
-// Divide uma linha de CSV respeitando aspas.
+// Divide uma linha de CSV respeitando aspas ("" dentro das aspas = uma aspa).
 function splitCSV(line, sep) {
   const out = [];
   let cur = '', q = false;
-  for (const ch of line) {
-    if (ch === '"') q = !q;
-    else if (ch === sep && !q) { out.push(cur.trim()); cur = ''; }
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (q && line[i + 1] === '"') { cur += '"'; i++; }
+      else q = !q;
+    } else if (ch === sep && !q) { out.push(cur.trim()); cur = ''; }
     else cur += ch;
   }
   out.push(cur.trim());
@@ -233,23 +244,40 @@ export function parseImport(text, filename = '') {
   if (t.startsWith('{') || t.startsWith('[')) {
     const data = JSON.parse(t);
     const arr = Array.isArray(data) ? data : data.radars || [];
-    for (const r of arr) if (isFinite(r.lat) && isFinite(r.lon)) out.push(r);
+    for (const r of arr) {
+      const item = { ...r, lat: +r.lat, lon: +r.lon };
+      if (okBR(item)) out.push(item); // mesma conferência do CSV
+    }
     return out;
   }
   if (t.startsWith('<') || /\.(gpx|kml)$/i.test(filename)) {
-    const doc = new DOMParser().parseFromString(t, 'application/xml');
-    for (const w of doc.querySelectorAll('wpt')) {
-      const name = [w.querySelector('name')?.textContent, w.querySelector('desc')?.textContent].filter(Boolean).join(' ');
-      out.push({ lat: +w.getAttribute('lat'), lon: +w.getAttribute('lon'), limit: limitFrom(name), note: name.slice(0, 60) });
+    if (typeof DOMParser !== 'undefined') {
+      const doc = new DOMParser().parseFromString(t, 'application/xml');
+      for (const w of doc.querySelectorAll('wpt')) {
+        const name = [w.querySelector('name')?.textContent, w.querySelector('desc')?.textContent].filter(Boolean).join(' ');
+        out.push({ lat: +w.getAttribute('lat'), lon: +w.getAttribute('lon'), limit: limitFrom(name), note: name.slice(0, 60) });
+      }
+      for (const pm of doc.querySelectorAll('Placemark')) {
+        const c = pm.querySelector('Point coordinates');
+        if (!c) continue;
+        const [lon, lat] = c.textContent.trim().split(',').map(Number);
+        const name = pm.querySelector('name')?.textContent || '';
+        out.push({ lat, lon, limit: limitFrom(name), note: name.slice(0, 60) });
+      }
+    } else {
+      // Sem DOMParser (testes fora do navegador): lê wpt e Placemark direto do texto.
+      for (const m of t.matchAll(/<wpt[^>]*\blat="([-\d.]+)"[^>]*\blon="([-\d.]+)"[^>]*>([\s\S]*?)<\/wpt>/g)) {
+        const name = (m[3].match(/<name>([^<]*)<\/name>/)?.[1] || '').trim();
+        out.push({ lat: +m[1], lon: +m[2], limit: limitFrom(name), note: name.slice(0, 60) });
+      }
+      for (const m of t.matchAll(/<Placemark>([\s\S]*?)<\/Placemark>/g)) {
+        const c = m[1].match(/<coordinates>\s*([-\d.]+),([-\d.]+)/);
+        if (!c) continue;
+        const name = (m[1].match(/<name>([^<]*)<\/name>/)?.[1] || '').trim();
+        out.push({ lat: +c[2], lon: +c[1], limit: limitFrom(name), note: name.slice(0, 60) });
+      }
     }
-    for (const pm of doc.querySelectorAll('Placemark')) {
-      const c = pm.querySelector('Point coordinates');
-      if (!c) continue;
-      const [lon, lat] = c.textContent.trim().split(',').map(Number);
-      const name = pm.querySelector('name')?.textContent || '';
-      out.push({ lat, lon, limit: limitFrom(name), note: name.slice(0, 60) });
-    }
-    return out.filter((r) => isFinite(r.lat) && isFinite(r.lon));
+    return out.filter(okBR);
   }
   // CSV/TXT: descobre o separador, o cabeçalho (se tiver) e a ordem lat/lon.
   const lines = t.split(/\r?\n/).filter((l) => l.trim() && !/^\s*(#|\/\/|;)/.test(l));
@@ -260,16 +288,24 @@ export function parseImport(text, filename = '') {
     if (!col && parts.some((x) => /^(x|y|lat|lon|lng|latitude|longitude|speed|velocidade|limite)$/i.test(x))) {
       const f = (rx) => parts.findIndex((x) => rx.test(x));
       col = { x: f(/^(x|lon|lng|longitude)$/i), y: f(/^(y|lat|latitude)$/i), speed: f(/^(speed|velocidade|vel|limite|limit|maxspeed)$/i),
-        dirtype: f(/^dirtype$/i), dir: f(/^(direction|heading|dir|sentido|angulo)$/i) };
+        dirtype: f(/^dirtype$/i), dir: f(/^(direction|heading|dir|sentido|angulo)$/i),
+        kind: f(/^(tipo|kind)$/i), note: f(/^(nota|note|nome|name)$/i),
+        confirmations: f(/^confirmacoes$/i), denials: f(/^negacoes$/i), source: f(/^(origem|source)$/i) };
       continue;
     }
-    let lat, lon, limit = null, heading = null;
+    let lat, lon, limit = null, heading = null, kind = null, note = null, extra = {};
     if (col && col.x >= 0 && col.y >= 0) {
       lon = parseFloat(parts[col.x]); lat = parseFloat(parts[col.y]);
       if (col.speed >= 0) limit = parseInt(parts[col.speed], 10) || null;
       const dt = col.dirtype >= 0 ? parseInt(parts[col.dirtype], 10) : 1;
       const dir = col.dir >= 0 ? parseFloat(parts[col.dir]) : NaN;
       if (dt === 1 && dir >= 0 && dir <= 360) heading = dir; // só quando vale para um sentido
+      if (col.kind >= 0 && HAZARDS[parts[col.kind]]) kind = parts[col.kind];
+      note = col.note >= 0 ? (parts[col.note] || '') : '';
+      if (!limit && note) limit = limitFrom(note);
+      if (col.confirmations >= 0) extra.confirmations = parseInt(parts[col.confirmations], 10) || 0;
+      if (col.denials >= 0) extra.denials = parseInt(parts[col.denials], 10) || 0;
+      if (col.source >= 0 && parts[col.source]) extra.source = parts[col.source];
     } else {
       const a = parseFloat(parts[0]), b = parseFloat(parts[1]);
       if (!isFinite(a) || !isFinite(b)) continue;
@@ -283,7 +319,8 @@ export function parseImport(text, filename = '') {
         if (h >= 0 && h <= 360) heading = h;
       } else limit = limitFrom(rest.join(' '));
     }
-    const r = { lat, lon, limit, heading, note: parts.slice(2).join(' ').replace(/"/g, '').slice(0, 60) };
+    const r = { lat, lon, limit, heading, ...(kind ? { kind } : {}), ...extra,
+      note: note ?? parts.slice(2).join(' ').replace(/"/g, '').slice(0, 60) };
     if (okBR(r)) out.push(r);
   }
   return out;
