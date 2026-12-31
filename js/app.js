@@ -1,7 +1,7 @@
 import { getSettings, saveSettings, listTrips, saveTrip, loadTrip, deleteTrip, uid, kv } from './store.js';
 import { geocode, route, cityAt, addressAt, roadDistances } from './routing.js';
 import { fetchAlongRoute, fuelGaps, CATEGORIES, lodgingNear, radarsNear, fetchSpeedLimits, tollPlazas } from './pois.js';
-import { buildPlan, DEFAULT_PREFS, money, FUEL, fuelCost } from './planner.js';
+import { buildPlan, DEFAULT_PREFS, money, FUEL, fuelCost, melhorHoraSaida } from './planner.js';
 import { makeLine, locate, pointAt, fmtDist, fmtDur, fmtClock } from './geo.js';
 import * as Radars from './radars.js';
 import * as Music from './music.js';
@@ -14,7 +14,7 @@ import { searchPlaces, suggestPlaces, setSearchKey } from './search.js';
 import * as Cities from './cities.js';
 import { Mascot, PORTRAIT } from './mascot.js';
 import { Companion } from './companion.js';
-import { Share, newCode, cleanCode } from './share.js';
+import { Share, newCode, cleanCode, valeEsperar } from './share.js';
 import { sightsNear, typeInfo, hoursPt, closedOn, typicalFood, foodNear } from './guide.js';
 
 const $ = (s) => document.querySelector(s);
@@ -679,7 +679,7 @@ function getPosition(opts = {}) {
 
 // ---------- Saída = onde você está ----------
 // Mesma versão do sw.js: aparece em Ajustes para saber se o celular já pegou a nova.
-const APP_VERSION = 'v64';
+const APP_VERSION = 'v65';
 let hereMarker = null;
 let mascot = null; // Kravenox (um só, usado no planejamento e na viagem)
 let lastAddrAt = null;
@@ -1735,6 +1735,7 @@ function render(st) {
   if (S.settings.walkTest && S.rec?.d.movingSec > 180 && S.rec.d.distance > 250) {
     st.remainingSec = st.remaining / Math.max(0.4, S.rec.d.distance / S.rec.d.movingSec);
   }
+  S.navState = st; // p/ o "vale esperar o amigo"
   $('#etaClock').textContent = fmtClock(new Date(Date.now() + st.remainingSec * 1000));
   const ta = tollsAhead(st);
   $('#etaRem').textContent = `${fmtDist(st.remaining)} · ${fmtDur(st.remainingSec)}${ta ? ` · 💰 ${ta.guess ? '~' : ''}${moneyBR(ta.total)}` : ''}`;
@@ -2284,6 +2285,10 @@ $('#btnUpdateApp').onclick = async () => {
     setTimeout(() => toast('Se havia versão nova, ela já baixou: feche e abra o app. Se não, você já está na mais nova (' + APP_VERSION + ').', 7000), 2500);
   } catch { toast('⚠ Não consegui verificar agora (internet?).', 5000); }
 };
+// Ajuste mudou, já salva sozinho (trocar de aba não perde mais nada).
+document.querySelectorAll('#v-settings input[type=checkbox], #v-settings select').forEach((el) => {
+  el.addEventListener('change', () => $('#btnSaveSettings').click());
+});
 $('#btnSaveSettings').onclick = async () => {
   const s = S.settings;
   s.appName = $('#sName').value.trim() || 'Seu Caminho Seguro';
@@ -2344,7 +2349,7 @@ function initTripForm() {
 $('#tpAddStop').onclick = () => {
   const row = document.createElement('div');
   row.className = 'stop-row';
-  row.innerHTML = '<input class="tp-stop" placeholder="Cidade (ex.: Registro SP)"><label class="night-toggle"><input type="checkbox" class="tp-night"> 🛏️ dormir</label><button class="btn icon">✕</button>';
+  row.innerHTML = '<input class="tp-stop" placeholder="Cidade (ex.: Registro SP)"><input class="tp-min" type="number" min="5" max="720" step="5" placeholder="min" title="Tempo parado aqui (minutos)" style="width:64px"><label class="night-toggle"><input type="checkbox" class="tp-night"> 🛏️ dormir</label><button class="btn icon">✕</button>';
   row.querySelector('button').onclick = () => row.remove();
   $('#tpStops').append(row);
   row.querySelector('input').focus();
@@ -2390,7 +2395,7 @@ $('#tpBuild').onclick = async () => {
       const t = row.querySelector('.tp-stop').value.trim();
       if (!t) continue;
       const p = await resolvePlace(t, `parada (${t})`, '#tpGeo');
-      stops.push({ ...p, overnight: row.querySelector('.tp-night').checked });
+      stops.push({ ...p, overnight: row.querySelector('.tp-night').checked, minutes: Math.max(5, +row.querySelector('.tp-min').value || 0) || undefined });
     }
     const dest = await resolvePlace(toTxt, 'destino', '#tpGeo');
     status('🛣️ Calculando a rota…');
@@ -2405,7 +2410,7 @@ $('#tpBuild').onclick = async () => {
       pts: sel.pts, distance: sel.distance, duration: sel.duration, summary: sel.summary,
       steps: sel.steps, legs: sel.legs,
       places: points.map((p) => ({ lat: p.lat, lon: p.lon, label: p.label })),
-      stops: stops.map((p) => ({ label: shortLabel(p), overnight: p.overnight, lat: p.lat, lon: p.lon })),
+      stops: stops.map((p) => ({ label: shortLabel(p), overnight: p.overnight, minutes: p.minutes, lat: p.lat, lon: p.lon })),
       pois: [],
     };
     status('⛽ Baixando postos, restaurantes, hotéis, pedágios e radares do caminho…');
@@ -2426,6 +2431,14 @@ $('#tpBuild').onclick = async () => {
     S.settings.tripPrefs = prefs;
     saveSettings(S.settings);
     applyTollPrices(trip.pois);
+    // "Quero chegar até": calcula a melhor hora de sair e monta por ela.
+    if ($('#tpArriveBy').value) {
+      const r = melhorHoraSaida({ durationSec: sel.duration, chegarAte: new Date($('#tpArriveBy').value),
+        maxDriveH: prefs.maxDriveH, nextDayHour: prefs.nextDayHour, breakEveryMin: prefs.breakEveryMin, breakMin: prefs.breakMin });
+      const pad = (n) => String(n).padStart(2, '0');
+      $('#tpDepart').value = `${r.sair.getFullYear()}-${pad(r.sair.getMonth() + 1)}-${pad(r.sair.getDate())}T${pad(r.sair.getHours())}:${pad(r.sair.getMinutes())}`;
+      toast(`🕐 Melhor hora de sair: ${r.sair.toLocaleString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}. ${r.aviso}`, 9000);
+    }
     trip.plan = buildPlan(trip, trip.stops, prefs, new Date($('#tpDepart').value || Date.now()));
     await saveTrip(trip);
     S.trip = trip;
@@ -2853,6 +2866,13 @@ async function updateFriendInfo() {
         route([{ lat: me.lat, lon: me.lon }, { lat: p.lat, lon: p.lon }], { foot: walk })
           .then(([r]) => { info.road = { km: r.distance / 1000, sec: walk ? (r.distance / 1.3) : r.duration, walk }; renderShare(); })
           .catch(() => {});
+        // Vale esperar? Tempo dele até o destino da viagem atual.
+        const dest = S.trip?.pts?.length ? { lat: S.trip.pts[S.trip.pts.length - 1][0], lon: S.trip.pts[S.trip.pts.length - 1][1] } : null;
+        if (dest && S.nav) {
+          route([{ lat: p.lat, lon: p.lon }, dest], { foot: walk })
+            .then(([r]) => { info.destSec = walk ? r.distance / 1.3 : r.duration; renderShare(); })
+            .catch(() => {});
+        }
       }
     }
   }
@@ -2863,7 +2883,9 @@ function friendLine(info) {
   const dist = info.road ? info.road.km : info.km;
   const fmt = (k) => (k == null ? '?' : k < 1 ? `${Math.round(k * 1000)} m` : `${k.toFixed(1).replace('.', ',')} km`);
   const time = info.road ? ` · ~${fmtDur(info.road.sec)} ${info.road.walk ? 'a pé' : 'de carro'}` : '';
-  return `${fmt(dist)}${time}${ago >= 1 ? ` · visto há ${ago} min` : ''}`;
+  const espera = info.destSec != null && S.navState?.remainingSec != null
+    ? ` · ${valeEsperar(S.navState.remainingSec, info.destSec)}` : '';
+  return `${fmt(dist)}${time}${ago >= 1 ? ` · visto há ${ago} min` : ''}${espera}`;
 }
 function renderShare() {
   const cfg = S.settings.share || {};

@@ -198,7 +198,7 @@
   <!-- ========== PLANEJAR VIAGEM (ROTEIRO) ========== -->
   <section id="v-trip" class="view sheet" hidden>
     <h2>🧭 Planeje sua viagem</h2>
-    <p class="hint">Diga de onde sai, para onde vai e onde quer parar. O app monta o roteiro dia a dia com pausas em postos e restaurantes, onde dormir, pedágios e combustível.</p>
+    <p class="hint">Diga de onde sai, para onde vai e onde quer parar — vários lugares no mesmo dia, cada um com seu tempo. Se preencher “quero chegar até”, o app calcula a melhor hora de sair. O app monta o roteiro dia a dia com pausas em postos e restaurantes, onde dormir, pedágios e combustível.</p>
     <label>Saída</label>
     <input id="tpFrom" placeholder="📍 Onde você está agora (ou digite outro lugar)" autocomplete="off">
     <div class="chips sugg" id="tpFromChips"></div>
@@ -210,6 +210,7 @@
     <button class="btn link" id="tpAddStop">+ adicionar cidade de parada</button>
     <div class="grid2">
       <div><label>Saída em</label><input id="tpDepart" type="datetime-local"></div>
+      <div><label>…ou quero chegar até (opcional)</label><input id="tpArriveBy" type="datetime-local"></div>
       <div><label>Dirigir no máx. (h/dia)</label><input id="tpMaxH" type="number" min="2" max="16" step="0.5" value="8"></div>
     </div>
     <details class="more" open>
@@ -513,7 +514,7 @@
     <button data-view="v-settings">⚙️<span>Ajustes</span></button>
   </nav>
 
-  <div class="modal" id="placeModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" id="placeModal" hidden>
     <div class="modal-box">
       <h3 id="pmTitle" style="margin-top:0">Lugar</h3>
       <label>Nome</label>
@@ -548,7 +549,7 @@
     </div>
   </div>
 
-  <div class="modal" id="poiModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" id="poiModal" hidden>
     <div class="modal-box">
       <h3 id="pdTitle" style="margin-top:0"></h3>
       <div id="pdBody"></div>
@@ -561,7 +562,7 @@
     </div>
   </div>
 
-  <div class="modal" id="mapMenu" hidden>
+  <div class="modal" role="dialog" aria-modal="true" id="mapMenu" hidden>
     <div class="modal-box">
       <p class="sub" id="mmWhere" style="margin-top:0"></p>
       <button class="btn primary wide" id="mmGo">🏁 Ir para cá</button>
@@ -572,7 +573,7 @@
   </div>
 
   <!-- Pedágio: valor e formas de pagamento (ficam para as próximas viagens) -->
-  <div class="modal" id="tollModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" id="tollModal" hidden>
     <div class="modal-box">
       <p style="margin-top:0"><b>💰 <span id="tmName">Pedágio</span></b></p>
       <label>Valor para carro (R$)</label>
@@ -590,7 +591,7 @@
   </div>
 
   <!-- Resumo no fim da viagem -->
-  <div class="modal" id="reportModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" id="reportModal" hidden>
     <div class="modal-box">
       <p style="margin-top:0"><b id="rpTitle">Resumo da viagem</b></p>
       <div class="rp-grid" id="rpGrid"></div>
@@ -601,7 +602,7 @@
   </div>
 
   <!-- Tocar no seu ícone durante a viagem: trocar sem sair da navegação -->
-  <div class="modal" id="iconMenu" hidden>
+  <div class="modal" role="dialog" aria-modal="true" id="iconMenu" hidden>
     <div class="modal-box">
       <p style="margin-top:0"><b>Seu ícone no mapa</b></p>
       <div class="icons" id="qmIcons"></div>

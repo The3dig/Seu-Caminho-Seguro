@@ -60,7 +60,7 @@ export function checkIn(pt) {
 
 // Varre o histórico de viagens já gravadas (pontos a cada ~5 km).
 export async function importTracks(drives) {
-  let n = 0;
+  const itens = [];
   for (const d of drives) {
     if (!d?.track?.length) continue;
     let last = null;
@@ -68,13 +68,18 @@ export async function importTracks(drives) {
       const p = { lat, lon };
       if (last && dist(last, p) < 5000) continue;
       last = p;
-      await enqueue0({ lat, lon, t: d.start, stop: false });
-      n++;
+      itens.push({ lat, lon, t: d.start, stop: false });
     }
-    for (const s of d.stops || []) { await enqueue0({ lat: s.lat, lon: s.lon, t: s.start, stop: true, reason: s.reason }); n++; }
+    for (const s of d.stops || []) itens.push({ lat: s.lat, lon: s.lon, t: s.start, stop: true, reason: s.reason });
   }
+  // Uma gravação só para o lote inteiro (não relê/regrava a fila por ponto).
+  await locked(async () => {
+    const q = await queue();
+    q.push(...itens);
+    await kv.set('cityQueue', q.slice(-3000));
+  });
   process();
-  return n;
+  return itens.length;
 }
 
 function enqueue0(item) {

@@ -10,7 +10,7 @@ Você vai continuar o **Seu Caminho Seguro**, um app de navegação no estilo Wa
 
 - **App (link para abrir e instalar):** https://the3dig.github.io/Seu-Caminho-Seguro/
 - **Código:** repositório GitHub `The3dig/Seu-Caminho-Seguro`, branch `claude/waze-style-radar-app-o58jyf`. Todo o trabalho está nessa branch; a `main` só tem o commit inicial.
-- **Versão atual:** v64. A versão fica em `APP_VERSION` (js/app.js) e `VERSION` (sw.js); suba as duas juntas a cada mudança, senão o celular não pega a versão nova.
+- **Versão atual:** v65. A versão fica em `APP_VERSION` (js/app.js) e `VERSION` (sw.js); suba as duas juntas a cada mudança, senão o celular não pega a versão nova.
 - O livro e o jogo do Kravenox ficam em outro repositório (`kravenox`). O livro é a fonte da verdade da história do personagem.
 
 ## Regras que eu defini

@@ -74,13 +74,24 @@ function findBrand(text) {
   return null;
 }
 
+// Cidade homônima: entre as candidatas, a mais perto de você (Aparecida/SP
+// não rouba a busca de quem está perto de Aparecida de Goiânia).
+export function escolheCidade(candidatas, near) {
+  if (!candidatas?.length) return null;
+  if (!near) return candidatas[0];
+  return [...candidatas].sort((a, b) => km(near, a) - km(near, b))[0];
+}
+
 // Centro de uma cidade/bairro pelo nome (ex.: "caraguatatuba").
-async function placeCenter(name) {
-  const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=br&featureType=settlement&accept-language=pt-BR&q=${encodeURIComponent(name)}`;
+async function placeCenter(name, near = null) {
+  const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&countrycodes=br&featureType=settlement&accept-language=pt-BR&q=${encodeURIComponent(name)}`;
   const res = await fetchT(url, {}, 12000);
   if (!res.ok) return null;
-  const d = (await res.json())[0];
-  return d ? { lat: +d.lat, lon: +d.lon, name: d.display_name.split(',')[0] } : null;
+  const lista = (await res.json()).map((d) => ({
+    lat: +d.lat, lon: +d.lon, name: d.display_name.split(',')[0],
+    uf: (d.display_name.match(/, ([A-Z]{2}),/) || [])[1] || '',
+  })).filter((c) => isFinite(c.lat) && isFinite(c.lon));
+  return escolheCidade(lista, near);
 }
 
 const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
@@ -115,11 +126,11 @@ async function nominatimNear(text, near, ms = 9000) {
 }
 
 // Separa "o quê" e "onde": tenta as últimas palavras como cidade.
-async function splitWhatWhere(words) {
+async function splitWhatWhere(words, near = null) {
   for (let k = 1; k < words.length && k <= 3; k++) {
     const where = words.slice(k).join(' ');
     if (where.length < 3) continue;
-    const c = await placeCenter(where);
+    const c = await placeCenter(where, near);
     if (c) return { what: words.slice(0, k).join(' '), center: c, where: c.name };
   }
   return null;
@@ -128,7 +139,7 @@ async function splitWhatWhere(words) {
 export async function poiSearch(text, near, { ms = 20000 } = {}) {
   const words = norm(text).split(/\s+/).filter(Boolean);
   if (!words.length) return [];
-  const split = words.length > 1 ? await splitWhatWhere(words) : null;
+  const split = words.length > 1 ? await splitWhatWhere(words, near) : null;
   const what = split ? split.what : words.join(' ');
   const center = split?.center || near;
   if (!center) return [];

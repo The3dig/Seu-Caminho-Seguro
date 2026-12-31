@@ -8,6 +8,8 @@ let gaveUp = false;
 export function configure(s) { settings = s; pickVoice(); }
 export function setDucking(h) { duckHandler = h; }
 export const currentVoice = () => ptVoice?.name || '';
+export const isSpeaking = () => typeof window !== 'undefined' && 'speechSynthesis' in window &&
+  (speechSynthesis.speaking || speechSynthesis.pending);
 
 // Vozes em português disponíveis no aparelho; as do Brasil e as "aprimoradas"
 // (melhor qualidade) primeiro. O iPhone usa "pt-BR", outros "pt_BR".

@@ -531,6 +531,9 @@ export class Nav {
         this.lastStopEnd = Date.now();
         this.ui.onStopEnd?.(st, Math.round((Date.now() - st.start) / 1000));
       }
+    } else if (kmh >= 3) {
+      // Trânsito lento não é descanso: não conta parada nem zera cansaço.
+      this.stoppedSec = 0;
     } else {
       this.stoppedSec += dt;
       if (this.inStop && kmh < 5) this.inStop.sawStopped = true;

@@ -3,7 +3,7 @@
 // (Reino Quebrado, Thornox, Lyra, Sinos do Vazio…). Nunca fala por cima de
 // avisos de radar, limite, manobra perto ou fora da rota. Depois de muito
 // tempo ao volante, ou de madrugada, fala mais vezes e sugere parar.
-import { speak } from './voice.js';
+import { speak, isSpeaking } from './voice.js';
 
 const LINES = [
   'A Essência ainda vive. E a estrada também. Siga.',
@@ -68,7 +68,7 @@ export class Companion {
     if (now < this.next) return null;
     if (st.kmh < (walk ? 2 : 10) || st.arrived) return null; // a pé também fala
     // Nada por cima de avisos nem de manobra logo à frente: espera a próxima chance.
-    if (st.radar || st.off || st.limitDrop || st.overRoad || (st.stepDist != null && st.stepDist < (walk ? 60 : 350))) return null;
+    if (isSpeaking() || st.radar || st.off || st.limitDrop || st.overRoad || (st.stepDist != null && st.stepDist < (walk ? 60 : 350))) return null;
     const tired = !walk && (movingSec > 90 * 60 || (night && movingSec > 45 * 60));
     let line;
     if (tired && Math.random() < 0.6) {

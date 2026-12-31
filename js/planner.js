@@ -69,8 +69,29 @@ export function bestStop(pois, target, { from = 0, meal = null } = {}) {
 export function buildPlan(trip, stops, prefs, depart) {
   const P = { ...DEFAULT_PREFS, ...prefs };
   const total = trip.distance;
-  const speed = total / trip.duration; // m/s médio previsto
   const pois = trip.pois || [];
+  // Velocidade de cada perna (rodovia rápida e serra lenta não são a mesma
+  // média): tempo até um ponto soma perna a perna.
+  const pernas = [];
+  {
+    let accD = 0;
+    for (const l of trip.legs || [{ distance: total, duration: trip.duration }]) {
+      const v = l.duration > 0 ? l.distance / l.duration : total / trip.duration;
+      pernas.push({ de: accD, ate: accD + l.distance, v });
+      accD += l.distance;
+    }
+    if (!pernas.length) pernas.push({ de: 0, ate: total, v: total / trip.duration });
+  }
+  const speedAt = (along) => (pernas.find((x) => along < x.ate) || pernas[pernas.length - 1]).v;
+  const tempoEntre = (de, ate) => {
+    let t = 0;
+    for (const x of pernas) {
+      const a = Math.max(de, x.de), b = Math.min(ate, x.ate);
+      if (b > a) t += (b - a) / x.v;
+    }
+    return t;
+  };
+  const speed = total / trip.duration; // média (só para estimativas grosseiras)
 
   // Fim de cada perna (onde fica cada parada escolhida pelo usuário).
   const legEnds = [];
@@ -88,7 +109,7 @@ export function buildPlan(trip, stops, prefs, depart) {
   const nightWarn = new Set();
 
   const advance = (to) => {
-    const sec = (to - along) / speed;
+    const sec = tempoEntre(along, to);
     // Marca dirigida de madrugada (22h–5h).
     for (let t = 0; t < sec; t += 900) {
       const h = new Date(clock.getTime() + t * 1000).getHours();
@@ -126,10 +147,11 @@ export function buildPlan(trip, stops, prefs, depart) {
   while (along < total - 50 && guard++ < 500) {
     // Próximo evento: parada do usuário, pausa, limite do dia ou chegada.
     const nextUser = userStops.find((s) => s.along > along + 50);
-    const breakAt = along + Math.max(0, breakEvery - sinceBreak) * speed;
+    const vAqui = speedAt(along);
+    const breakAt = along + Math.max(0, breakEvery - sinceBreak) * vAqui;
     // Se depois do limite do dia faltar pouco (até 1h30), segue direto até o fim.
-    let dayLimitAt = along + Math.max(0, maxDay - day.driveSec) * speed;
-    if ((total - dayLimitAt) / speed <= 5400) dayLimitAt = Infinity;
+    let dayLimitAt = along + Math.max(0, maxDay - day.driveSec) * vAqui;
+    if (tempoEntre(Math.min(dayLimitAt, total), total) <= 5400) dayLimitAt = Infinity;
     const candidates = [
       { kind: 'end', at: total },
       ...(nextUser ? [{ kind: 'user', at: nextUser.along, stop: nextUser }] : []),
@@ -143,8 +165,8 @@ export function buildPlan(trip, stops, prefs, depart) {
     if (ev.kind === 'user') {
       advance(ev.at);
       if (ev.stop.overnight) { endDay({ label: ev.stop.label, overnight: true, user: true }); continue; }
-      day.items.push({ type: 'city', along, time: new Date(clock), label: ev.stop.label });
-      const pause = P.breakMin * 60;
+      day.items.push({ type: 'city', along, time: new Date(clock), label: ev.stop.label, minutes: ev.stop.minutes || P.breakMin });
+      const pause = (ev.stop.minutes || P.breakMin) * 60; // tempo próprio de cada lugar
       clock = new Date(clock.getTime() + pause * 1000);
       sinceBreak = 0;
       continue;
@@ -160,8 +182,8 @@ export function buildPlan(trip, stops, prefs, depart) {
     }
 
     // Pausa: se faltar menos de 40 min para chegar, segue direto.
-    if ((total - ev.at) / speed < 2400) { advance(total); break; }
-    const meal = mealOf(new Date(clock.getTime() + ((ev.at - along) / speed) * 1000));
+    if (tempoEntre(Math.min(ev.at, total), total) < 2400) { advance(total); break; }
+    const meal = mealOf(new Date(clock.getTime() + tempoEntre(along, ev.at) * 1000));
     const st = bestStop(pois, ev.at, { from: along, meal });
     if (st && st.poi.along > along + 5 * KM) {
       advance(st.poi.along);
@@ -217,3 +239,22 @@ export function plannedStops(plan) {
 }
 
 export const money = (v) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 });
+
+// Melhor hora para sair para chegar até `chegarAte`: conta as horas de
+// direção, pausas e pernoites (dirigir no máx. maxDriveH por dia, saindo
+// de manhã nos dias seguintes). É estimativa sem trânsito ao vivo.
+export function melhorHoraSaida({ durationSec, chegarAte, maxDriveH = 8, nextDayHour = 8, breakEveryMin = 120, breakMin = 20 }) {
+  const chegada = new Date(chegarAte);
+  const pausas = Math.max(0, Math.floor(durationSec / (breakEveryMin * 60)) - 1) * breakMin * 60;
+  const dias = Math.max(1, Math.ceil(durationSec / (maxDriveH * 3600)));
+  let sair = new Date(chegada.getTime() - (durationSec + pausas) * 1000);
+  // Cada pernoite empurra a saída um dia para trás, saindo de manhã.
+  for (let i = 1; i < dias; i++) {
+    sair = new Date(sair.getTime() - 24 * 3600000);
+  }
+  if (dias > 1) sair.setHours(nextDayHour, 0, 0, 0);
+  const aviso = dias > 1
+    ? `Viagem de ${dias} dias dirigindo: saia de manhã e durma ${dias - 1} noite(s) no caminho.`
+    : 'Saindo nesse horário você chega sem pressa, já contando as pausas.';
+  return { sair, dias, aviso };
+}

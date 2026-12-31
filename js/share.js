@@ -111,3 +111,12 @@ export class Share {
 
   stop() { this.es?.close(); this.es = null; clearInterval(this.expiry); }
 }
+
+// Vale esperar o amigo? Compara o tempo de cada um até o destino.
+export function valeEsperar(meuSec, amigoSec) {
+  if (meuSec == null || amigoSec == null) return '';
+  const difMin = Math.round((amigoSec - meuSec) / 60);
+  if (difMin <= -10) return `⏳ Ele chega ${-difMin} min antes de você — ele espera você.`;
+  if (difMin <= 15) return '✅ Vale esperar: vocês chegam quase juntos.';
+  return `🚗 Não vale esperar parado: ele chega ${difMin} min depois. Segue e se encontram lá.`;
+}

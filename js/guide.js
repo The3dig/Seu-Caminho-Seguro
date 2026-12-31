@@ -192,6 +192,12 @@ const FOOD_RX = /(culin[aá]ri|gastronom|pratos? (t[ií]pic|famos|tradicion)|com
 
 // Comida típica: frases da Wikipédia da cidade que falam de culinária.
 // city = "Petrópolis/RJ". Sem achar, devolve [] (o app diz que não achou).
+// O título da página é a cidade mesmo, não uma homônima maior?
+export function tituloConfere(titulo, cidade) {
+  const t = norm(String(titulo || '').split('(')[0].trim());
+  return t === norm(cidade);
+}
+
 export async function typicalFood(city) {
   const [name, uf] = String(city || '').split('/');
   if (!name) return [];
@@ -200,7 +206,7 @@ export async function typicalFood(city) {
     const res = await fetchT(`https://pt.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrlimit=1&gsrsearch=${encodeURIComponent(q)}&prop=extracts&explaintext=1&exlimit=1`, {}, 10000);
     if (!res.ok) return [];
     const page = Object.values((await res.json()).query?.pages || {})[0];
-    if (!page || !norm(page.title).startsWith(norm(name))) return [];
+    if (!page || !tituloConfere(page.title, name)) return [];
     const sentences = (page.extract || '').replace(/\n+/g, ' ').split(/(?<=[.!?])\s+(?=[A-ZÁÉÍÓÚÂÊÔÃÕÇ])/);
     // Frase que só cita a culinária de passagem (festa, evento) fica para o fim;
     // frase que começa sem sujeito ("É a festa…") leva a anterior junto.

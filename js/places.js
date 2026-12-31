@@ -3,6 +3,14 @@
 import { kv, uid } from './store.js';
 import { dist } from './geo.js';
 
+// Trava simples: gravações ao mesmo tempo esperam a vez (uma não apaga a outra).
+let fila = Promise.resolve();
+export function comTrava(fn) {
+  const r = fila.then(fn, fn);
+  fila = r.catch(() => {});
+  return r;
+}
+
 // ---------- Lugares fixos ----------
 export const ICONS = ['🏠', '💼', '⭐', '👪', '🏋️', '🏫', '🛒', '🏥', '⛪', '🏖️', '🍽️', '⛽'];
 
@@ -15,7 +23,8 @@ export async function getKind(kind) {
 }
 
 // kind: 'home' | 'work' | 'fav'. Casa e trabalho são únicos.
-export async function saveFavorite(p) {
+export function saveFavorite(p) { return comTrava(() => saveFavorite0(p)); }
+async function saveFavorite0(p) {
   let list = await favorites();
   // Só pode haver uma Casa principal e um Trabalho: o anterior vira um lugar
   // comum (não é apagado).
@@ -58,7 +67,8 @@ export async function recents() {
   return (await kv.get('recents')) || [];
 }
 
-export async function addRecent(p) {
+export function addRecent(p) { return comTrava(() => addRecent0(p)); }
+async function addRecent0(p) {
   if (!p || p.label === 'Minha localização') return;
   // Casa, trabalho e favoritos já têm atalho próprio.
   if ((await favorites()).some((f) => dist(f, p) < 150)) return;
